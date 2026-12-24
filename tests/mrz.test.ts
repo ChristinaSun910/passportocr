@@ -98,7 +98,7 @@ test("corrects an invalid nationality code from the issuing country", () => {
     personalNumber: "QWEROOAB<<<<A7",
   })}`);
   assert.ok(result);
-  assert.equal(result.fields.nationality, "CHN");
+  assert.equal(result.fields.nationality, "中国");
 });
 
 test("recovers an embedded OCR line with missing padding and ambiguous zeros", () => {
@@ -114,7 +114,7 @@ test("recovers an embedded OCR line with missing padding and ambiguous zeros", (
   const result = parseMrz(`${line1}\nGARBAGE ${corrupted}`);
   assert.ok(result);
   assert.equal(result.valid, true);
-  assert.equal(result.fields.nationality, "CHN");
+  assert.equal(result.fields.nationality, "中国");
   assert.equal(result.fields.birthDate, "1988-09-10");
   assert.equal(result.fields.expiryDate, "2035-07-16");
   assert.equal(result.fields.personalNumber, "QWEROOAB<<<<A7");

@@ -465,7 +465,7 @@ function checkMatches(value: string, checkCharacter: string) {
 
 export function countryLabel(code: string) {
   if (!code) return "";
-  return COUNTRY_NAMES[code] ? `${COUNTRY_NAMES[code]} (${code})` : code;
+  return COUNTRY_NAMES[code] || code;
 }
 
 export function isKnownCountryCode(code: string) {
@@ -509,7 +509,7 @@ export function parseMrz(text: string): ParsedMrz | null {
     documentType: line1[0] === "P" ? "P" : line1.slice(0, 2).replace(/</g, ""),
     issuingCountry: countries.issuingCountry,
     passportNumber,
-    nationality: countries.nationality,
+    nationality: countryLabel(countries.nationality),
     surname,
     givenNames,
     fullName: [givenNames, surname].filter(Boolean).join(" "),
