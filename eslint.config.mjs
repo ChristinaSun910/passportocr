@@ -10,6 +10,8 @@ const eslintConfig = defineConfig([
     "node_modules/**",
     "public/tesseract/**",
     "public/tessdata/**",
+    "public/ort/**",
+    "public/ppocrv5/**",
     "next-env.d.ts",
   ]),
 ]);

@@ -205,40 +205,6 @@ function rotateCanvasFlat(source: HTMLCanvasElement, degrees: number) {
   return canvas;
 }
 
-function estimateSkewAngle(source: HTMLCanvasElement) {
-  const scale = Math.min(1, 900 / source.width);
-  const small = document.createElement("canvas");
-  small.width = Math.max(1, Math.round(source.width * scale));
-  small.height = Math.max(1, Math.round(source.height * scale));
-  const smallContext = small.getContext("2d", { alpha: false });
-  if (!smallContext) return 0;
-  smallContext.drawImage(source, 0, 0, small.width, small.height);
-
-  let bestAngle = 0;
-  let bestScore = Number.NEGATIVE_INFINITY;
-  for (let angle = -5; angle <= 5.01; angle += 0.5) {
-    const rotated = angle === 0 ? small : rotateCanvasFlat(small, angle);
-    const context = rotated.getContext("2d", { alpha: false });
-    if (!context) continue;
-    const { data, width, height } = context.getImageData(0, 0, rotated.width, rotated.height);
-    let score = 0;
-    const top = Math.floor(height * 0.05);
-    const bottom = Math.ceil(height * 0.95);
-    for (let y = top; y < bottom; y += 1) {
-      let ink = 0;
-      for (let x = 0; x < width; x += 1) {
-        if (data[(y * width + x) * 4] < 120) ink += 1;
-      }
-      if (ink < width * 0.62) score += ink * ink;
-    }
-    if (score > bestScore || (score === bestScore && Math.abs(angle) < Math.abs(bestAngle))) {
-      bestScore = score;
-      bestAngle = angle;
-    }
-  }
-  return Math.abs(bestAngle) < 0.5 ? 0 : bestAngle;
-}
-
 async function extractMrzLineBlobs(source: HTMLCanvasElement) {
   const scale = Math.min(1, 900 / source.width);
   const small = document.createElement("canvas");
@@ -401,9 +367,19 @@ export async function preparePassportImages(image: Blob, rotation = 0): Promise<
       rawGrayCanvas.height,
     );
     normalizeGrayscale(rawGrayCanvas);
-    const skewAngle = estimateSkewAngle(rawGrayCanvas);
-    const grayCanvas = skewAngle ? rotateCanvasFlat(rawGrayCanvas, skewAngle) : rawGrayCanvas;
-    if (skewAngle) normalizeGrayscale(grayCanvas);
+    let grayCanvas = rawGrayCanvas;
+    let mrzLines: Blob[] = [];
+    const angleCandidates = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5];
+    for (const angle of angleCandidates) {
+      const candidateCanvas =
+        angle === 0 ? rawGrayCanvas : rotateCanvasFlat(rawGrayCanvas, angle);
+      const candidateLines = await extractMrzLineBlobs(candidateCanvas);
+      if (candidateLines.length === 2) {
+        grayCanvas = candidateCanvas;
+        mrzLines = candidateLines;
+        break;
+      }
+    }
     const mrzGray = await canvasToBlob(grayCanvas, 0.95);
 
     const binaryCanvas = document.createElement("canvas");
@@ -412,7 +388,6 @@ export async function preparePassportImages(image: Blob, rotation = 0): Promise<
     binaryCanvas.getContext("2d", { alpha: false })?.drawImage(grayCanvas, 0, 0);
     adaptiveThreshold(binaryCanvas);
     const mrzBinary = await canvasToBlob(binaryCanvas, 0.95);
-    const mrzLines = await extractMrzLineBlobs(grayCanvas);
 
     return {
       fullPage,

@@ -125,8 +125,18 @@ function normalizeLine2(line: string) {
     normalized[9],
     OPTICAL_AMBIGUITIES,
   );
+  const rawPersonalNumber = normalized.slice(28, 42);
+  const personalCharacters = Array.from(rawPersonalNumber);
+  const letterCount = personalCharacters.filter((character) => /[A-Z]/.test(character)).length;
+  const digitCount = personalCharacters.filter((character) => /[0-9]/.test(character)).length;
+  const canonicalPersonal =
+    letterCount >= digitCount
+      ? personalCharacters
+          .map((character) => LETTER_REPAIRS[character] || character)
+          .join("")
+      : rawPersonalNumber;
   const personalNumber = repairForCheck(
-    normalized.slice(28, 42),
+    checkMatches(canonicalPersonal, normalized[42]) ? canonicalPersonal : rawPersonalNumber,
     normalized[42],
     OPTICAL_AMBIGUITIES,
   );

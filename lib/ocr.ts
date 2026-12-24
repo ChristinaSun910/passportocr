@@ -1,5 +1,6 @@
 import { preparePassportImages, rotateImageBlob } from "@/lib/image-processing";
 import { parseMrz } from "@/lib/mrz";
+import { recognizeFullPageWithPaddle, recognizeImageWithPaddle } from "@/lib/paddle-ocr";
 import type { ParsedMrz, PassportFields } from "@/lib/passport-types";
 import { emptyPassportFields } from "@/lib/passport-types";
 
@@ -188,6 +189,26 @@ function hasReliableResult(attempt: RecognitionAttempt | null) {
   );
 }
 
+function repairNamesFromPage(fields: PassportFields, rawText: string) {
+  if (!fields.surname || fields.surname.length > 4) return fields;
+  const pageWords = rawText.toUpperCase().match(/[A-Z]{3,}/g) || [];
+  const candidates = [...new Set(
+    pageWords.filter(
+      (word) =>
+        word.startsWith(fields.surname) &&
+        word.length > fields.surname.length &&
+        word.length <= fields.surname.length + 1,
+    ),
+  )];
+  if (candidates.length !== 1) return fields;
+  const surname = candidates[0];
+  return {
+    ...fields,
+    surname,
+    fullName: [fields.givenNames, surname].filter(Boolean).join(" "),
+  };
+}
+
 export async function recognizePassport(
   image: Blob,
   rotation: number,
@@ -312,44 +333,74 @@ export async function recognizePassport(
     }
   }
 
-  onProgress({ stage: "reading", progress: 0.68, label: "识别护照资料页全文" });
-  const fullWorker = await getFullWorker();
-  await fullWorker.setParameters({
-    tessedit_pageseg_mode: tesseract.PSM.AUTO,
-    preserve_interword_spaces: "1",
-  });
-  let fullResult = await fullWorker.recognize(images.fullPage);
-  if (fullResult.data.confidence < 78) {
-    onProgress({ stage: "reading", progress: 0.82, label: "增强对比后复核全文" });
-    const enhancedResult = await fullWorker.recognize(images.fullPageGray);
-    if (enhancedResult.data.confidence > fullResult.data.confidence + 2) {
-      fullResult = enhancedResult;
-    }
+  onProgress({ stage: "reading", progress: 0.68, label: "加载 PP-OCRv5 多语言模型" });
+  let rawText = "";
+  let fullPageConfidence = 0;
+  let usedPaddleFullPage = false;
+
+  try {
+    onProgress({ stage: "reading", progress: 0.76, label: "识别护照资料页中英文全文" });
+    const paddleResult = await recognizeFullPageWithPaddle(images.fullPageGray);
+    rawText = paddleResult.text;
+    fullPageConfidence = paddleResult.confidence;
+    usedPaddleFullPage = true;
     attemptedRecognize(
       attempts,
-      "full-page-enhanced",
-      enhancedResult.data.text,
-      enhancedResult.data.confidence,
+      "paddle-full-page",
+      rawText,
+      fullPageConfidence,
     );
+    if (images.mrzLines.length === 2) {
+      const firstLine = await recognizeImageWithPaddle(images.mrzLines[0]);
+      const secondLine = await recognizeImageWithPaddle(images.mrzLines[1]);
+      attemptedRecognize(
+        attempts,
+        "paddle-mrz-lines",
+        `${firstLine.text}\n${secondLine.text}`,
+        (firstLine.confidence + secondLine.confidence) / 2,
+      );
+    }
+  } catch {
+    // Keep the scan usable on devices that cannot initialize WebAssembly OCR.
+    onProgress({ stage: "reading", progress: 0.78, label: "PP-OCRv5 不可用，切换本地备用模型" });
+    const fullWorker = await getFullWorker();
+    await fullWorker.setParameters({
+      tessedit_pageseg_mode: tesseract.PSM.AUTO,
+      preserve_interword_spaces: "1",
+    });
+    let fullResult = await fullWorker.recognize(images.fullPage);
+    if (fullResult.data.confidence < 78) {
+      const enhancedResult = await fullWorker.recognize(images.fullPageGray);
+      if (enhancedResult.data.confidence > fullResult.data.confidence + 2) {
+        fullResult = enhancedResult;
+      }
+      attemptedRecognize(
+        attempts,
+        "full-page-enhanced",
+        enhancedResult.data.text,
+        enhancedResult.data.confidence,
+      );
+    }
+    rawText = fullResult.data.text.trim();
+    fullPageConfidence = fullResult.data.confidence;
+    attemptedRecognize(attempts, "full-page", rawText, fullPageConfidence);
   }
-  attemptedRecognize(
-    attempts,
-    "full-page",
-    fullResult.data.text,
-    fullResult.data.confidence,
-  );
   best = selectBestAttempt(attempts);
 
   onProgress({ stage: "parsing", progress: 0.96, label: "合并校验并整理文字" });
   const parsed = best?.parsed || null;
+  const resolvedFields =
+    parsed && usedPaddleFullPage
+      ? repairNamesFromPage(parsed.fields, rawText)
+      : parsed?.fields || emptyPassportFields();
   const reliableMrzConfidence = parsed ? Math.max(best?.confidence || 0, parsed.score * 19) : 0;
   const confidence = parsed
-    ? Math.round(fullResult.data.confidence * 0.35 + reliableMrzConfidence * 0.65)
-    : Math.round(fullResult.data.confidence);
+    ? Math.round(fullPageConfidence * 0.35 + reliableMrzConfidence * 0.65)
+    : Math.round(fullPageConfidence);
 
   return {
-    fields: parsed?.fields || emptyPassportFields(),
-    rawText: fullResult.data.text.trim(),
+    fields: resolvedFields,
+    rawText,
     mrzText: parsed?.mrzText || best?.text.trim() || "",
     mrzValid: parsed?.valid || false,
     mrzScore: parsed?.score || 0,

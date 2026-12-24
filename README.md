@@ -11,6 +11,7 @@
 - 手机后置摄像头直接取景、拍摄、切换摄像头和补光灯
 - 可选自动拍摄、手机系统相机和相册图片入口
 - 本机执行 Tesseract OCR，提取资料页全文
+- PP-OCRv5 多语言 ONNX 模型提取中文、英文和数字页面文字
 - 专用 MRZ 模型、英文模型与校验位联合判定机读码
 - 自动扶正并逐行裁切 MRZ，灰度归一化、自适应二值化和多角度回读
 - 国家码合法性校验与多模型字符一致性恢复
@@ -28,7 +29,7 @@
 |---|---|
 | 前端与部署 | Next.js 16、Netlify |
 | 登录与权限 | 库房系统同一个 Supabase 项目 |
-| OCR | Tesseract.js，本地托管全文、英文和专用 MRZ 模型 |
+| OCR | PP-OCRv5/ONNX 负责整页文字，Tesseract.js 负责专用 MRZ 与备用识别 |
 | 数据隔离 | `hotels / profiles / user_hotels` + RLS |
 | 图片存储 | 不存储；仅在当前浏览器内存中处理 |
 | 文字存储 | `public.passport_scans` |
@@ -100,3 +101,5 @@ npm audit --omit=dev
 `test:mrz` 覆盖标准 TD3 样例、尾部填充缺失、字符误识别、校验位约束纠错，以及多模型结果冲突时优先采用精确长度结果。
 
 专用 MRZ 模型来自 `web-mrz-reader`，按 ISC License 使用；许可证保存在 `assets/models/LICENSE-web-mrz-reader.txt`。
+
+PP-OCRv5 模型按 Apache-2.0 License 使用；许可证保存在 `assets/models/ppocrv5/LICENSE-pp-ocrv5.txt`。模型约 21 MB，首次扫描时按需加载，图片仍只在当前浏览器处理。
