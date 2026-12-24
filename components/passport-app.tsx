@@ -363,7 +363,7 @@ export function PassportApp({
           JSON.stringify(nextRecords),
         );
         setActiveScan(fixed);
-        showNotice("已保存到本机演示记录");
+        showNotice("已保存到本机记录");
         return;
       }
 
@@ -510,7 +510,7 @@ export function PassportApp({
         <div className="account-area">
           <div>
             <span>{currentUser}</span>
-            <b>{demoMode ? "演示模式" : "共享账号"}</b>
+            <b>{demoMode ? "本机模式" : "共享账号"}</b>
           </div>
           <button type="button" className="icon-button" onClick={signOut} title="退出登录" aria-label="退出登录">
             <LogOut size={18} />
@@ -695,7 +695,11 @@ export function PassportApp({
             <div>
               <span>ARCHIVE</span>
               <h1>{selectedHotel?.name}护照文字记录</h1>
-              <p>{demoMode ? "当前为本机演示记录" : "与库房系统共用酒店权限和数据库"}</p>
+              <p>
+                {demoMode
+                  ? "本机模式：扫描记录仅保存在当前浏览器"
+                  : "与库房系统共用酒店权限和数据库"}
+              </p>
             </div>
             <label className="history-search">
               <Search size={17} />

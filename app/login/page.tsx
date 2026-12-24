@@ -61,7 +61,7 @@ export default function LoginPage() {
           <h2>登录工作台</h2>
           <span className="login-desc">使用与库房系统相同的酒店账号。</span>
           {!hasSupabaseEnv && (
-            <div className="demo-alert">当前未配置 Supabase，点击登录进入演示模式。</div>
+            <div className="demo-alert">无需登录，返回首页即可直接使用本机扫描。</div>
           )}
           <label>
             <span>邮箱</span>

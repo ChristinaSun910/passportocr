@@ -1,4 +1,3 @@
-import { redirect } from "next/navigation";
 import { PassportApp } from "@/components/passport-app";
 import { demoHotels } from "@/lib/demo-data";
 import type { HotelOption } from "@/lib/passport-types";
@@ -23,7 +22,16 @@ export default async function Page() {
   const {
     data: { user },
   } = await supabase.auth.getUser();
-  if (!user) redirect("/login");
+  if (!user) {
+    return (
+      <PassportApp
+        demoMode
+        currentUser="本机用户"
+        availableHotels={demoHotels}
+        cloudConfigured={false}
+      />
+    );
+  }
 
   const { data: profile } = await supabase
     .from("profiles")
