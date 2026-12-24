@@ -1,3 +1,9 @@
+type PaddleLine = {
+  text: string;
+  confidence: number;
+  box: { x: number; y: number; width: number; height: number };
+};
+
 type PaddleService = {
   recognize: (
     image: ArrayBuffer,
@@ -7,7 +13,11 @@ type PaddleService = {
       spaceRecovery?: boolean;
       noCache?: boolean;
     },
-  ) => Promise<{ text: string; confidence: number }>;
+  ) => Promise<{ text: string; confidence: number; lines: PaddleLine[][] }>;
+  recognizeBoxes: (
+    image: ArrayBuffer,
+    boxes: Array<PaddleLine["box"]>,
+  ) => Promise<PaddleLine[]>;
 };
 
 let paddleServicePromise: Promise<PaddleService> | null = null;
@@ -70,9 +80,22 @@ export async function recognizeImageWithPaddle(image: Blob) {
   return {
     text: result.text.trim(),
     confidence: Math.round(Math.max(0, Math.min(1, result.confidence)) * 100),
+    lines: result.lines.flat(),
   };
 }
 
 export async function recognizeFullPageWithPaddle(image: Blob) {
   return recognizeImageWithPaddle(image);
+}
+
+export async function recognizeBoxWithPaddle(
+  image: Blob,
+  width: number,
+  height: number,
+) {
+  const service = await getPaddleService();
+  const results = await service.recognizeBoxes(await image.arrayBuffer(), [
+    { x: 0, y: 0, width, height },
+  ]);
+  return results[0] || { text: "", confidence: 0, box: { x: 0, y: 0, width, height } };
 }

@@ -27,6 +27,7 @@ import { PassportCamera } from "@/components/passport-camera";
 import { countryLabel } from "@/lib/mrz";
 import { recognizePassport } from "@/lib/ocr";
 import {
+  emptyPassportFields,
   rowToPassportScan,
   type HotelOption,
   type PassportFields,
@@ -62,6 +63,11 @@ function dateText(value: string) {
   }).format(date);
 }
 
+function dottedDate(value: string) {
+  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return match ? `${match[1]}.${Number(match[2])}.${Number(match[3])}` : value || "—";
+}
+
 function isUsefulScan(scan: PassportScan) {
   return Boolean(
     scan.rawText.trim() ||
@@ -83,9 +89,11 @@ function scanToText(scan: PassportScan) {
     `姓：${fields.surname || "—"}`,
     `名：${fields.givenNames || "—"}`,
     `姓名：${fields.fullName || "—"}`,
+    `中文姓：${fields.chineseSurname || "—"}`,
+    `中文名：${fields.chineseGivenNames || "—"}`,
     `性别：${fields.sex || "—"}`,
-    `出生日期：${fields.birthDate || "—"}`,
-    `有效期至：${fields.expiryDate || "—"}`,
+    `出生日期：${dottedDate(fields.birthDate)}`,
+    `有效期至：${dottedDate(fields.expiryDate)}`,
     `个人号码：${fields.personalNumber || "—"}`,
     "",
     "机读码",
@@ -113,6 +121,8 @@ function scanPayload(scan: PassportScan) {
     birth_date: fields.birthDate || null,
     expiry_date: fields.expiryDate || null,
     personal_number: fields.personalNumber,
+    chinese_surname: fields.chineseSurname,
+    chinese_given_names: fields.chineseGivenNames,
     raw_text: scan.rawText,
     mrz_text: scan.mrzText,
     mrz_valid: scan.mrzValid,
@@ -209,7 +219,13 @@ export function PassportApp({
     try {
       if (demoMode || !supabaseRef.current) {
         const stored = window.localStorage.getItem(`passport.demo.${selectedHotelId}`);
-        setRecords(stored ? (JSON.parse(stored) as PassportScan[]) : []);
+        const storedRecords = stored ? (JSON.parse(stored) as PassportScan[]) : [];
+        setRecords(
+          storedRecords.map((record) => ({
+            ...record,
+            fields: { ...emptyPassportFields(), ...record.fields },
+          })),
+        );
         return;
       }
 
@@ -649,6 +665,8 @@ export function PassportApp({
                   <Field label="姓" name="surname" value={activeScan.fields.surname} onChange={updateField} />
                   <Field label="名" name="givenNames" value={activeScan.fields.givenNames} onChange={updateField} />
                   <Field label="完整姓名" name="fullName" value={activeScan.fields.fullName} onChange={updateField} wide />
+                  <Field label="中文姓" name="chineseSurname" value={activeScan.fields.chineseSurname || ""} onChange={updateField} />
+                  <Field label="中文名" name="chineseGivenNames" value={activeScan.fields.chineseGivenNames || ""} onChange={updateField} />
                   <Field label="性别" name="sex" value={activeScan.fields.sex} onChange={updateField} />
                   <Field label="个人号码" name="personalNumber" value={activeScan.fields.personalNumber} onChange={updateField} />
                   <Field label="出生日期" name="birthDate" value={activeScan.fields.birthDate} onChange={updateField} type="date" />

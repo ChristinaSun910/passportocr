@@ -33,7 +33,8 @@ function td3Line2({
     calculateMrzCheckDigit(expiryDate) +
     personal +
     calculateMrzCheckDigit(personal);
-  return partial + calculateMrzCheckDigit(partial);
+  const composite = `${partial.slice(0, 10)}${partial.slice(13, 20)}${partial.slice(21, 43)}`;
+  return partial + calculateMrzCheckDigit(composite);
 }
 
 test("calculates the ICAO check digit", () => {
@@ -100,18 +101,21 @@ test("corrects an invalid nationality code from the issuing country", () => {
   assert.equal(result.fields.nationality, "CHN");
 });
 
-test("uses multi-model alignment to recover the protected personal-number field", () => {
+test("recovers an embedded OCR line with missing padding and ambiguous zeros", () => {
   const line1 = td3Line1("DOE", "ALEX");
   const correct = td3Line2({
     nationality: "HNB",
     personalNumber: "QWEROOAB<<<<A7",
   });
-  const personalNoise = `QWER0OOAB<<<<A7${correct.slice(42)}`;
-  const custom = `I${correct.slice(0, 28)}${personalNoise}`;
-  const english = `L${correct}2`;
-  const result = parseMrz(`${line1}\n${custom}\n${line1}\n${english}`);
+  const corrupted =
+    correct.slice(0, 28) +
+    correct.slice(28, 42).replace("OO", "00").replace("<<<<", "<<") +
+    correct.slice(42);
+  const result = parseMrz(`${line1}\nGARBAGE ${corrupted}`);
   assert.ok(result);
   assert.equal(result.valid, true);
   assert.equal(result.fields.nationality, "CHN");
+  assert.equal(result.fields.birthDate, "1988-09-10");
+  assert.equal(result.fields.expiryDate, "2035-07-16");
   assert.equal(result.fields.personalNumber, "QWEROOAB<<<<A7");
 });

@@ -426,6 +426,45 @@ export async function rotateImageBlob(image: Blob, degrees: number) {
   }
 }
 
+export async function cropImageForChineseName(
+  image: Blob,
+  region: { x: number; y: number; width: number; height: number },
+) {
+  const loaded = await loadImage(image);
+  try {
+    const left = Math.max(0, Math.floor(region.x));
+    const top = Math.max(0, Math.floor(region.y));
+    const width = Math.min(loaded.width - left, Math.ceil(region.width));
+    const height = Math.min(loaded.height - top, Math.ceil(region.height));
+    if (width < 8 || height < 8) return null;
+
+    const crop = document.createElement("canvas");
+    crop.width = width;
+    crop.height = height;
+    const cropContext = crop.getContext("2d", { alpha: false });
+    if (!cropContext) return null;
+    cropContext.drawImage(loaded.source, left, top, width, height, 0, 0, width, height);
+
+    const scale = Math.min(10, Math.max(4, 1600 / Math.max(1, width)));
+    const output = document.createElement("canvas");
+    output.width = Math.max(1, Math.round(width * scale));
+    output.height = Math.max(1, Math.round(height * scale));
+    const outputContext = output.getContext("2d", { alpha: false });
+    if (!outputContext) return null;
+    outputContext.imageSmoothingEnabled = true;
+    outputContext.imageSmoothingQuality = "high";
+    outputContext.drawImage(crop, 0, 0, output.width, output.height);
+    normalizeGrayscale(output);
+    return {
+      blob: await canvasToBlob(output, 0.97),
+      width: output.width,
+      height: output.height,
+    };
+  } finally {
+    loaded.close();
+  }
+}
+
 export async function captureVideoFrame(video: HTMLVideoElement, rotation = 0) {
   if (!video.videoWidth || !video.videoHeight) throw new Error("摄像头画面尚未准备好");
 

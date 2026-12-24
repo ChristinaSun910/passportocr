@@ -26,6 +26,8 @@ create table if not exists public.passport_scans (
   birth_date       date,
   expiry_date      date,
   personal_number  text not null default '',
+  chinese_surname  text not null default '',
+  chinese_given_names text not null default '',
   raw_text         text not null default '',
   mrz_text         text not null default '',
   mrz_valid        boolean not null default false,
@@ -37,6 +39,10 @@ create table if not exists public.passport_scans (
   created_at       timestamptz not null default now(),
   updated_at       timestamptz not null default now()
 );
+
+alter table public.passport_scans
+  add column if not exists chinese_surname text not null default '',
+  add column if not exists chinese_given_names text not null default '';
 
 create index if not exists passport_scans_hotel_created_idx
   on public.passport_scans(hotel_id, created_at desc);

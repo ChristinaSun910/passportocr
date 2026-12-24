@@ -1,6 +1,14 @@
-import { preparePassportImages, rotateImageBlob } from "@/lib/image-processing";
+import {
+  cropImageForChineseName,
+  preparePassportImages,
+  rotateImageBlob,
+} from "@/lib/image-processing";
 import { parseMrz } from "@/lib/mrz";
-import { recognizeFullPageWithPaddle, recognizeImageWithPaddle } from "@/lib/paddle-ocr";
+import {
+  recognizeBoxWithPaddle,
+  recognizeFullPageWithPaddle,
+  recognizeImageWithPaddle,
+} from "@/lib/paddle-ocr";
 import type { ParsedMrz, PassportFields } from "@/lib/passport-types";
 import { emptyPassportFields } from "@/lib/passport-types";
 
@@ -29,6 +37,7 @@ type RecognitionAttempt = {
   confidence: number;
   parsed: ParsedMrz | null;
   requiresAlignment: boolean;
+  priority: number;
 };
 
 let fullWorkerPromise: Promise<TesseractWorker> | null = null;
@@ -116,9 +125,16 @@ async function getEnglishWorker() {
   return englishWorkerPromise;
 }
 
-function parsedScore(parsed: ParsedMrz | null, confidence: number) {
+function sourcePriority(name: string) {
+  if (name.startsWith("paddle-")) return 1000;
+  if (name.startsWith("mrz-")) return 500;
+  if (name.startsWith("eng-")) return 300;
+  return 100;
+}
+
+function parsedScore(parsed: ParsedMrz | null, confidence: number, priority = 0) {
   if (!parsed) return Number.NEGATIVE_INFINITY;
-  let score = parsed.score * 100 + confidence;
+  let score = parsed.score * 100 + confidence + priority;
   if (parsed.fields.passportNumber) score += 20;
   if (parsed.fields.surname) score += 12;
   if (parsed.fields.givenNames) score += 8;
@@ -144,14 +160,20 @@ function combinedParse(attempts: RecognitionAttempt[]) {
 function selectBestAttempt(attempts: RecognitionAttempt[]) {
   let best = attempts.reduce<RecognitionAttempt | null>((current, attempt) => {
     if (!current) return attempt;
-    return parsedScore(attempt.parsed, attempt.confidence) >
-      parsedScore(current.parsed, current.confidence)
+    return parsedScore(attempt.parsed, attempt.confidence, attempt.priority) >
+      parsedScore(current.parsed, current.confidence, current.priority)
       ? attempt
       : current;
   }, null);
 
   const combined = combinedParse(attempts);
-  if (combined && (!best || parsedScore(combined, 0) > parsedScore(best.parsed, best.confidence))) {
+  const highestPriority = Math.max(0, ...attempts.map((attempt) => attempt.priority));
+  if (
+    combined &&
+    (!best ||
+      parsedScore(combined, 0, highestPriority) >
+        parsedScore(best.parsed, best.confidence, best.priority))
+  ) {
     const bestConfidence = best?.confidence || 0;
     best = {
       name: "combined",
@@ -159,6 +181,7 @@ function selectBestAttempt(attempts: RecognitionAttempt[]) {
       confidence: bestConfidence,
       parsed: combined,
       requiresAlignment: attempts.every((attempt) => attempt.requiresAlignment),
+      priority: highestPriority,
     };
   }
   return best;
@@ -176,6 +199,7 @@ function attemptedRecognize(
     confidence,
     parsed: parseMrz(text),
     requiresAlignment: !hasExactPassportLine2(text),
+    priority: sourcePriority(name),
   };
   attempts.push(attempt);
   return selectBestAttempt(attempts);
@@ -207,6 +231,102 @@ function repairNamesFromPage(fields: PassportFields, rawText: string) {
     surname,
     fullName: [fields.givenNames, surname].filter(Boolean).join(" "),
   };
+}
+
+const COMPOUND_CHINESE_SURNAMES = [
+  "欧阳",
+  "上官",
+  "司马",
+  "诸葛",
+  "东方",
+  "皇甫",
+  "尉迟",
+  "公孙",
+  "慕容",
+  "夏侯",
+];
+
+function splitChineseName(name: string) {
+  const clean = name.replace(/[^\u3400-\u9fff]/g, "");
+  if (clean.length < 2 || clean.length > 5) return null;
+  const compound = COMPOUND_CHINESE_SURNAMES.find(
+    (surname) => clean.startsWith(surname) && clean.length > surname.length,
+  );
+  const surnameLength = compound?.length || 1;
+  return {
+    surname: clean.slice(0, surnameLength),
+    givenNames: clean.slice(surnameLength),
+  };
+}
+
+async function recognizeChineseNameFromPage(
+  fullPageGray: Blob,
+  lines: Array<{
+    text: string;
+    confidence: number;
+    box: { x: number; y: number; width: number; height: number };
+  }>,
+  expected: PassportFields,
+) {
+  const compactLetters = (text: string) => text.toUpperCase().replace(/[^A-Z]/g, "");
+  const surname = compactLetters(expected.surname);
+  const givenNames = compactLetters(expected.givenNames);
+  const matchingLines = (value: string) =>
+    value.length < 2
+      ? []
+      : lines
+          .filter((line) => {
+            const text = compactLetters(line.text);
+            return (
+              text === value ||
+              (text.includes(value) && text.length <= value.length + 3)
+            );
+          })
+          .sort((left, right) => right.confidence - left.confidence);
+  const combinedName =
+    surname && givenNames ? `${surname}${givenNames}` : "";
+  const combinedLine =
+    combinedName.length < 4
+      ? undefined
+      : lines
+          .filter((line) => {
+            const text = compactLetters(line.text);
+            return (
+              text === combinedName ||
+              (text.includes(surname) &&
+                text.includes(givenNames) &&
+                text.length <= combinedName.length + 4)
+            );
+          })
+          .sort((left, right) => right.confidence - left.confidence)[0];
+  const surnameLine = matchingLines(surname)[0];
+  const givenLine = matchingLines(givenNames)[0];
+  const anchor = combinedLine || surnameLine || givenLine;
+  if (!anchor) return "";
+
+  const { box } = anchor;
+  const nameBoxes = combinedLine
+    ? [combinedLine.box]
+    : [surnameLine?.box, givenLine?.box].filter(
+    (item): item is NonNullable<typeof item> => Boolean(item),
+      );
+  const left = Math.min(...nameBoxes.map((item) => item.x));
+  const lineHeight = Math.max(...nameBoxes.map((item) => item.height));
+  const lineSpan =
+    nameBoxes.length > 1
+      ? Math.max(...nameBoxes.map((item) => item.x + item.width)) - left
+      : box.width;
+  const crop = await cropImageForChineseName(fullPageGray, {
+    x: Math.max(0, left),
+    y: Math.max(0, box.y - lineHeight * 1.25),
+    width: Math.max(lineHeight * 3.5, lineSpan * 0.58),
+    height: lineHeight * 1.25,
+  });
+  if (!crop) return "";
+
+  const result = await recognizeBoxWithPaddle(crop.blob, crop.width, crop.height);
+  const text = result.text.replace(/[^\u3400-\u9fff]/g, "");
+  return text.length >= 2 && text.length <= 5 ? text : "";
 }
 
 export async function recognizePassport(
@@ -337,6 +457,11 @@ export async function recognizePassport(
   let rawText = "";
   let fullPageConfidence = 0;
   let usedPaddleFullPage = false;
+  let paddlePageLines: Array<{
+    text: string;
+    confidence: number;
+    box: { x: number; y: number; width: number; height: number };
+  }> = [];
 
   try {
     onProgress({ stage: "reading", progress: 0.76, label: "识别护照资料页中英文全文" });
@@ -344,6 +469,7 @@ export async function recognizePassport(
     rawText = paddleResult.text;
     fullPageConfidence = paddleResult.confidence;
     usedPaddleFullPage = true;
+    paddlePageLines = paddleResult.lines;
     attemptedRecognize(
       attempts,
       "paddle-full-page",
@@ -393,6 +519,19 @@ export async function recognizePassport(
     parsed && usedPaddleFullPage
       ? repairNamesFromPage(parsed.fields, rawText)
       : parsed?.fields || emptyPassportFields();
+  const chineseNameText =
+    usedPaddleFullPage && paddlePageLines.length
+      ? await recognizeChineseNameFromPage(
+          images.fullPageGray,
+          paddlePageLines,
+          resolvedFields,
+        ).catch(() => "")
+      : "";
+  const chineseName = splitChineseName(chineseNameText);
+  if (chineseName) {
+    resolvedFields.chineseSurname = chineseName.surname;
+    resolvedFields.chineseGivenNames = chineseName.givenNames;
+  }
   const reliableMrzConfidence = parsed ? Math.max(best?.confidence || 0, parsed.score * 19) : 0;
   const confidence = parsed
     ? Math.round(fullPageConfidence * 0.35 + reliableMrzConfidence * 0.65)

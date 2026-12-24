@@ -205,6 +205,30 @@ function removeCharacters(value: string, remaining: number) {
   return [...result];
 }
 
+function insertPaddingCharacters(value: string, count: number) {
+  const characters = Array.from(value);
+  const insertedPerGap = Array<number>(characters.length + 1).fill(0);
+  const result = new Set<string>();
+  const visit = (startGap: number, remaining: number) => {
+    if (remaining === 0) {
+      let candidate = "";
+      for (let gap = 0; gap <= characters.length; gap += 1) {
+        candidate += "<".repeat(insertedPerGap[gap]);
+        if (gap < characters.length) candidate += characters[gap];
+      }
+      result.add(candidate);
+      return;
+    }
+    for (let gap = startGap; gap <= characters.length; gap += 1) {
+      insertedPerGap[gap] += 1;
+      visit(gap, remaining - 1);
+      insertedPerGap[gap] -= 1;
+    }
+  };
+  visit(0, count);
+  return [...result];
+}
+
 function candidates(line: string, length: number, allowPadding = false) {
   const compact = line.toUpperCase().replace(/[^A-Z0-9<]/g, "");
   const difference = length - compact.length;
@@ -212,11 +236,7 @@ function candidates(line: string, length: number, allowPadding = false) {
   if (difference === 0) return [compact];
   if (compact.length < length) {
     if (allowPadding && compact.length >= 15) return [compact.padEnd(length, "<")];
-    if (difference === 1) {
-      return Array.from({ length: length }, (_, index) =>
-        `${compact.slice(0, index)}<${compact.slice(index)}`,
-      );
-    }
+    if (difference <= 2) return insertPaddingCharacters(compact, difference);
     return [];
   }
 
@@ -227,8 +247,23 @@ function candidates(line: string, length: number, allowPadding = false) {
   }
 
   const result: string[] = [];
-  for (let start = 0; start <= Math.min(compact.length - length, 4); start += 1) {
+  for (let start = 0; start <= compact.length - length; start += 1) {
     result.push(compact.slice(start, start + length));
+  }
+  if (!allowPadding) {
+    for (let start = 0; start < compact.length; start += 1) {
+      const suffix = compact.slice(start);
+      if (suffix.length < length - 2 || suffix.length >= length) continue;
+      const normalized = normalizeLine2(suffix);
+      if (
+        !/^[A-Z0-9<]{9}[0-9][A-Z]{3}\d{6}[0-9][MFX<]\d{6}[0-9]/.test(
+          normalized.slice(0, 28),
+        )
+      ) {
+        continue;
+      }
+      result.push(...insertPaddingCharacters(suffix, length - suffix.length));
+    }
   }
   return result;
 }
@@ -287,11 +322,22 @@ function normalizedLine2Score(line: string) {
     ].filter(Boolean).length *
       30 +
     (checks.composite ? 12 : 0);
+  const structurallyValidBirthDate = Boolean(
+    parseMrzDate(normalized.slice(13, 19), "birth"),
+  );
+  const structurallyValidExpiryDate = Boolean(
+    parseMrzDate(normalized.slice(21, 27), "expiry"),
+  );
   let opticalRepairCost = 0;
+  const rawPersonal = line.slice(28, 42);
+  const personalIsLetterHeavy =
+    Array.from(rawPersonal).filter((character) => /[A-Z]/.test(character)).length >=
+    Array.from(rawPersonal).filter((character) => /[0-9]/.test(character)).length;
   for (let index = 0; index < Math.min(line.length, normalized.length); index += 1) {
     if (
       line[index] !== normalized[index] &&
-      OPTICAL_AMBIGUITIES[line[index]]?.includes(normalized[index])
+      OPTICAL_AMBIGUITIES[line[index]]?.includes(normalized[index]) &&
+      !(personalIsLetterHeavy && index >= 28 && index < 42)
     ) {
       opticalRepairCost += 1;
     }
@@ -299,11 +345,18 @@ function normalizedLine2Score(line: string) {
   const ambiguousPersonalCharacters = Array.from(normalized.slice(28, 42)).filter((character) =>
     /[0125678]/.test(character),
   ).length;
+  const personalPaddingRuns =
+    normalized.slice(28, 42).match(/<+/g)?.length || 0;
+  const scatteredPersonalPadding =
+    Math.max(0, personalPaddingRuns - 1) * 50;
   return (
     line2Score(normalized) +
     checkScore -
     opticalRepairCost * 8 -
-    ambiguousPersonalCharacters * 12
+    ambiguousPersonalCharacters * 12 -
+    scatteredPersonalPadding +
+    (structurallyValidBirthDate ? 40 : 0) +
+    (structurallyValidExpiryDate ? 40 : 0)
   );
 }
 
@@ -427,6 +480,13 @@ function coherentCountryCodes(issuingCountry: string, nationality: string) {
   return { issuingCountry, nationality };
 }
 
+function sexLabel(code: string) {
+  if (code === "F") return "女";
+  if (code === "M") return "男";
+  if (code === "X") return "其他";
+  return "未注明";
+}
+
 export function parseMrz(text: string): ParsedMrz | null {
   const lines = extractMrzLines(text);
   if (!lines) return null;
@@ -453,10 +513,12 @@ export function parseMrz(text: string): ParsedMrz | null {
     surname,
     givenNames,
     fullName: [givenNames, surname].filter(Boolean).join(" "),
-    sex: line2[20] === "<" ? "未注明" : line2[20],
+    sex: sexLabel(line2[20]),
     birthDate: parseMrzDate(line2.slice(13, 19), "birth"),
     expiryDate: parseMrzDate(line2.slice(21, 27), "expiry"),
     personalNumber,
+    chineseSurname: "",
+    chineseGivenNames: "",
   };
 
   const score = Object.values(checks).filter(Boolean).length;

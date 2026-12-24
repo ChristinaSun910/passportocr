@@ -17,6 +17,8 @@ export type PassportFields = {
   birthDate: string;
   expiryDate: string;
   personalNumber: string;
+  chineseSurname: string;
+  chineseGivenNames: string;
 };
 
 export type MrzChecks = {
@@ -64,6 +66,8 @@ export type PassportScanRow = {
   birth_date: string | null;
   expiry_date: string | null;
   personal_number: string;
+  chinese_surname: string;
+  chinese_given_names: string;
   raw_text: string;
   mrz_text: string;
   mrz_valid: boolean;
@@ -89,6 +93,8 @@ export function emptyPassportFields(): PassportFields {
     birthDate: "",
     expiryDate: "",
     personalNumber: "",
+    chineseSurname: "",
+    chineseGivenNames: "",
   };
 }
 
@@ -108,6 +114,8 @@ export function rowToPassportScan(row: PassportScanRow): PassportScan {
       birthDate: row.birth_date || "",
       expiryDate: row.expiry_date || "",
       personalNumber: row.personal_number || "",
+      chineseSurname: row.chinese_surname || "",
+      chineseGivenNames: row.chinese_given_names || "",
     },
     rawText: row.raw_text || "",
     mrzText: row.mrz_text || "",
