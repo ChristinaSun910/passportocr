@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1120" viewBox="0 0 1800 1120">
+  <rect width="1800" height="1120" fill="#ffffff"/>
+  <rect x="40" y="40" width="1720" height="1040" fill="none" stroke="#888888" stroke-width="4"/>
+  <text x="90" y="125" font-family="DejaVu Sans, Arial, sans-serif" font-size="52" font-weight="700" fill="#111111">PASSPORT</text>
+  <text x="90" y="230" font-family="DejaVu Sans, Arial, sans-serif" font-size="28" fill="#222222">SPECIMEN - NOT A REAL IDENTITY DOCUMENT</text>
+  <text x="90" y="350" font-family="DejaVu Sans, Arial, sans-serif" font-size="34" fill="#111111">Surname</text>
+  <text x="520" y="350" font-family="DejaVu Sans, Arial, sans-serif" font-size="42" fill="#111111">ERIKSSON</text>
+  <text x="90" y="455" font-family="DejaVu Sans, Arial, sans-serif" font-size="34" fill="#111111">Given names</text>
+  <text x="520" y="455" font-family="DejaVu Sans, Arial, sans-serif" font-size="42" fill="#111111">ANNA MARIA</text>
+  <text x="90" y="560" font-family="DejaVu Sans, Arial, sans-serif" font-size="34" fill="#111111">Passport No.</text>
+  <text x="520" y="560" font-family="DejaVu Sans, Arial, sans-serif" font-size="42" fill="#111111">L898902C3</text>
+  <text x="90" y="665" font-family="DejaVu Sans, Arial, sans-serif" font-size="34" fill="#111111">Nationality</text>
+  <text x="520" y="665" font-family="DejaVu Sans, Arial, sans-serif" font-size="42" fill="#111111">UTO</text>
+  <text x="90" y="770" font-family="DejaVu Sans, Arial, sans-serif" font-size="34" fill="#111111">Date of birth</text>
+  <text x="520" y="770" font-family="DejaVu Sans, Arial, sans-serif" font-size="42" fill="#111111">12 AUG 1974</text>
+  <text x="90" y="875" font-family="DejaVu Sans, Arial, sans-serif" font-size="34" fill="#111111">Date of expiry</text>
+  <text x="520" y="875" font-family="DejaVu Sans, Arial, sans-serif" font-size="42" fill="#111111">15 APR 2012</text>
+  <text x="90" y="980" font-family="Menlo, Consolas, monospace" font-size="37" fill="#000000">P&lt;UTOERIKSSON&lt;&lt;ANNA&lt;MARIA&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;</text>
+  <text x="90" y="1045" font-family="Menlo, Consolas, monospace" font-size="37" fill="#000000">L898902C36UTO7408122F1204159ZE184226B&lt;&lt;&lt;&lt;&lt;10</text>
+</svg>
