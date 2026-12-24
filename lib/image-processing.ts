@@ -1,6 +1,8 @@
 type PreparedImages = {
   fullPage: Blob;
-  mrzStrip: Blob;
+  fullPageGray: Blob;
+  mrzGray: Blob;
+  mrzBinary: Blob;
   fullPageDataUrl: string;
   fullPageSize: { width: number; height: number };
 };
@@ -145,6 +147,45 @@ function adaptiveThreshold(canvas: HTMLCanvasElement) {
   context.putImageData(image, 0, 0);
 }
 
+function normalizeGrayscale(canvas: HTMLCanvasElement) {
+  const context = canvas.getContext("2d", { alpha: false });
+  if (!context) return;
+  const image = context.getImageData(0, 0, canvas.width, canvas.height);
+  const pixels = image.data;
+  const histogram = new Uint32Array(256);
+
+  for (let offset = 0; offset < pixels.length; offset += 4) {
+    const gray = Math.round(
+      pixels[offset] * 0.299 + pixels[offset + 1] * 0.587 + pixels[offset + 2] * 0.114,
+    );
+    histogram[gray] += 1;
+  }
+
+  const pixelCount = canvas.width * canvas.height;
+  const findPercentile = (fraction: number) => {
+    const target = pixelCount * fraction;
+    let accumulated = 0;
+    for (let value = 0; value < histogram.length; value += 1) {
+      accumulated += histogram[value];
+      if (accumulated >= target) return value;
+    }
+    return 255;
+  };
+  const low = findPercentile(0.02);
+  const high = Math.max(low + 24, findPercentile(0.98));
+
+  for (let offset = 0; offset < pixels.length; offset += 4) {
+    const gray = Math.round(
+      pixels[offset] * 0.299 + pixels[offset + 1] * 0.587 + pixels[offset + 2] * 0.114,
+    );
+    const normalized = Math.max(0, Math.min(255, Math.round(((gray - low) * 255) / (high - low))));
+    pixels[offset] = normalized;
+    pixels[offset + 1] = normalized;
+    pixels[offset + 2] = normalized;
+  }
+  context.putImageData(image, 0, 0);
+}
+
 async function blobToDataUrl(blob: Blob) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -159,14 +200,20 @@ export async function preparePassportImages(image: Blob, rotation = 0): Promise<
   try {
     const fullCanvas = rotateToCanvas(loaded.source, loaded.width, loaded.height, rotation);
     const fullPage = await canvasToBlob(fullCanvas);
+    const fullGrayCanvas = document.createElement("canvas");
+    fullGrayCanvas.width = fullCanvas.width;
+    fullGrayCanvas.height = fullCanvas.height;
+    fullGrayCanvas.getContext("2d", { alpha: false })?.drawImage(fullCanvas, 0, 0);
+    normalizeGrayscale(fullGrayCanvas);
+    const fullPageGray = await canvasToBlob(fullGrayCanvas, 0.94);
 
-    const stripTop = Math.floor(fullCanvas.height * 0.54);
+    const stripTop = Math.floor(fullCanvas.height * 0.65);
     const stripHeight = fullCanvas.height - stripTop;
-    const scale = Math.min(2.2, 2200 / fullCanvas.width);
-    const stripCanvas = document.createElement("canvas");
-    stripCanvas.width = Math.max(1, Math.round(fullCanvas.width * scale));
-    stripCanvas.height = Math.max(1, Math.round(stripHeight * scale));
-    const stripContext = stripCanvas.getContext("2d", { alpha: false });
+    const scale = Math.min(2.8, 2400 / fullCanvas.width);
+    const grayCanvas = document.createElement("canvas");
+    grayCanvas.width = Math.max(1, Math.round(fullCanvas.width * scale));
+    grayCanvas.height = Math.max(1, Math.round(stripHeight * scale));
+    const stripContext = grayCanvas.getContext("2d", { alpha: false });
     if (!stripContext) throw new Error("当前浏览器不支持图片处理");
     stripContext.imageSmoothingEnabled = true;
     stripContext.imageSmoothingQuality = "high";
@@ -178,15 +225,24 @@ export async function preparePassportImages(image: Blob, rotation = 0): Promise<
       stripHeight,
       0,
       0,
-      stripCanvas.width,
-      stripCanvas.height,
+      grayCanvas.width,
+      grayCanvas.height,
     );
-    adaptiveThreshold(stripCanvas);
-    const mrzStrip = await canvasToBlob(stripCanvas);
+    normalizeGrayscale(grayCanvas);
+    const mrzGray = await canvasToBlob(grayCanvas, 0.95);
+
+    const binaryCanvas = document.createElement("canvas");
+    binaryCanvas.width = grayCanvas.width;
+    binaryCanvas.height = grayCanvas.height;
+    binaryCanvas.getContext("2d", { alpha: false })?.drawImage(grayCanvas, 0, 0);
+    adaptiveThreshold(binaryCanvas);
+    const mrzBinary = await canvasToBlob(binaryCanvas, 0.95);
 
     return {
       fullPage,
-      mrzStrip,
+      fullPageGray,
+      mrzGray,
+      mrzBinary,
       fullPageDataUrl: await blobToDataUrl(fullPage),
       fullPageSize: { width: fullCanvas.width, height: fullCanvas.height },
     };
@@ -195,25 +251,73 @@ export async function preparePassportImages(image: Blob, rotation = 0): Promise<
   }
 }
 
+export async function rotateImageBlob(image: Blob, degrees: number) {
+  const loaded = await loadImage(image);
+  try {
+    const radians = (degrees * Math.PI) / 180;
+    const padding = Math.ceil(Math.max(loaded.width, loaded.height) * 0.05);
+    const canvas = document.createElement("canvas");
+    canvas.width = loaded.width + padding * 2;
+    canvas.height = loaded.height + padding * 2;
+    const context = canvas.getContext("2d", { alpha: false });
+    if (!context) throw new Error("当前浏览器不支持图片处理");
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = "high";
+    context.translate(canvas.width / 2, canvas.height / 2);
+    context.rotate(radians);
+    context.drawImage(loaded.source, -loaded.width / 2, -loaded.height / 2);
+    return canvasToBlob(canvas, 0.95);
+  } finally {
+    loaded.close();
+  }
+}
+
 export async function captureVideoFrame(video: HTMLVideoElement, rotation = 0) {
   if (!video.videoWidth || !video.videoHeight) throw new Error("摄像头画面尚未准备好");
 
-  let source: CanvasImageSource = video;
-  let sourceWidth = video.videoWidth;
-  let sourceHeight = video.videoHeight;
+  const bounds = video.getBoundingClientRect();
+  const elementRatio =
+    bounds.width > 0 && bounds.height > 0 ? bounds.width / bounds.height : video.videoWidth / video.videoHeight;
+  const sourceRatio = video.videoWidth / video.videoHeight;
+  let visibleX = 0;
+  let visibleY = 0;
+  let visibleWidth = video.videoWidth;
+  let visibleHeight = video.videoHeight;
 
-  let bitmap: ImageBitmap | null = null;
-  if ("createImageBitmap" in window) {
-    bitmap = await createImageBitmap(video);
-    source = bitmap;
-    sourceWidth = bitmap.width;
-    sourceHeight = bitmap.height;
+  if (sourceRatio > elementRatio) {
+    visibleWidth = video.videoHeight * elementRatio;
+    visibleX = (video.videoWidth - visibleWidth) / 2;
+  } else if (sourceRatio < elementRatio) {
+    visibleHeight = video.videoWidth / elementRatio;
+    visibleY = (video.videoHeight - visibleHeight) / 2;
   }
 
-  try {
-    const canvas = rotateToCanvas(source, sourceWidth, sourceHeight, rotation);
-    return await canvasToBlob(canvas);
-  } finally {
-    bitmap?.close();
-  }
+  // Match the on-screen passport guide so backgrounds do not pollute OCR.
+  const cropX = visibleX + visibleWidth * 0.07;
+  const cropY = visibleY + visibleHeight * 0.17;
+  const cropWidth = visibleWidth * 0.86;
+  const cropHeight = visibleHeight * 0.66;
+  const cropCanvas = document.createElement("canvas");
+  cropCanvas.width = Math.max(1, Math.round(cropWidth));
+  cropCanvas.height = Math.max(1, Math.round(cropHeight));
+  const cropContext = cropCanvas.getContext("2d", { alpha: false });
+  if (!cropContext) throw new Error("当前浏览器不支持摄像头裁剪");
+  cropContext.imageSmoothingEnabled = true;
+  cropContext.imageSmoothingQuality = "high";
+  cropContext.drawImage(
+    video,
+    cropX,
+    cropY,
+    cropWidth,
+    cropHeight,
+    0,
+    0,
+    cropCanvas.width,
+    cropCanvas.height,
+  );
+
+  const rotatedCanvas = rotateToCanvas(cropCanvas, cropCanvas.width, cropCanvas.height, rotation);
+  return canvasToBlob(rotatedCanvas);
 }

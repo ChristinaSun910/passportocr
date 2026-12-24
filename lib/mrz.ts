@@ -63,6 +63,8 @@ const COUNTRY_NAMES: Record<string, string> = {
   USA: "美国",
 };
 
+const MRZ_LENGTH_MISMATCH_PENALTY = 24;
+
 function charValue(character: string) {
   if (character >= "0" && character <= "9") return Number(character);
   if (character >= "A" && character <= "Z") return character.charCodeAt(0) - 55;
@@ -166,14 +168,50 @@ function repairForCheck(
   return states.get(Number(target))?.text || value;
 }
 
+function removeCharacters(value: string, remaining: number) {
+  if (remaining === 0) return [value];
+  if (remaining > 2 || remaining >= value.length) return [];
+  const characters = Array.from(value);
+  const result = new Set<string>();
+  const removed = new Set<number>();
+  const visit = (start: number, charactersToRemove: number) => {
+    if (charactersToRemove === 0) {
+      result.add(characters.filter((_, index) => !removed.has(index)).join(""));
+      return;
+    }
+    for (let index = start; index <= characters.length - charactersToRemove; index += 1) {
+      removed.add(index);
+      visit(index + 1, charactersToRemove - 1);
+      removed.delete(index);
+    }
+  };
+  visit(0, remaining);
+  return [...result];
+}
+
 function candidates(line: string, length: number, allowPadding = false) {
   const compact = line.toUpperCase().replace(/[^A-Z0-9<]/g, "");
+  const difference = length - compact.length;
+
+  if (difference === 0) return [compact];
   if (compact.length < length) {
     if (allowPadding && compact.length >= 15) return [compact.padEnd(length, "<")];
+    if (difference === 1) {
+      return Array.from({ length: length }, (_, index) =>
+        `${compact.slice(0, index)}<${compact.slice(index)}`,
+      );
+    }
     return [];
   }
+
+  const overflow = compact.length - length;
+  if (overflow <= 2) {
+    const shortened = removeCharacters(compact, overflow);
+    return allowPadding ? shortened : shortened.filter((candidate) => candidate.length === length);
+  }
+
   const result: string[] = [];
-  for (let start = 0; start <= compact.length - length; start += 1) {
+  for (let start = 0; start <= Math.min(compact.length - length, 4); start += 1) {
     result.push(compact.slice(start, start + length));
   }
   return result;
@@ -208,8 +246,32 @@ function normalizedLine1Score(line: string) {
   return line1Score(normalizeLine1(line));
 }
 
+function getMrzChecks(line2: string): MrzChecks {
+  return {
+    passportNumber: checkMatches(line2.slice(0, 9), line2[9]),
+    birthDate: checkMatches(line2.slice(13, 19), line2[19]),
+    expiryDate: checkMatches(line2.slice(21, 27), line2[27]),
+    personalNumber: checkMatches(line2.slice(28, 42), line2[42]),
+    composite: checkMatches(
+      `${line2.slice(0, 10)}${line2.slice(13, 20)}${line2.slice(21, 43)}`,
+      line2[43],
+    ),
+  };
+}
+
 function normalizedLine2Score(line: string) {
-  return line2Score(normalizeLine2(line));
+  const normalized = normalizeLine2(line);
+  const validChecks = Object.values(getMrzChecks(normalized)).filter(Boolean).length;
+  let opticalRepairCost = 0;
+  for (let index = 0; index < Math.min(line.length, normalized.length); index += 1) {
+    if (
+      line[index] !== normalized[index] &&
+      OPTICAL_AMBIGUITIES[line[index]]?.includes(normalized[index])
+    ) {
+      opticalRepairCost += 1;
+    }
+  }
+  return line2Score(normalized) + validChecks * 30 - opticalRepairCost * 8;
 }
 
 function bestWindow(
@@ -217,10 +279,19 @@ function bestWindow(
   length: number,
   score: (value: string) => number,
   allowPadding = false,
+  penalizeLength = false,
 ) {
   const windows = candidates(line, length, allowPadding);
   if (!windows.length) return "";
-  return windows.sort((left, right) => score(right) - score(left))[0];
+  const compactLength = line.toUpperCase().replace(/[^A-Z0-9<]/g, "").length;
+  const lengthPenalty =
+    penalizeLength && compactLength !== length
+      ? MRZ_LENGTH_MISMATCH_PENALTY * Math.abs(compactLength - length)
+      : 0;
+  return windows
+    .sort((left, right) => score(right) - score(left))
+    .map((value) => ({ value, score: score(value) - lengthPenalty }))
+    .sort((left, right) => right.score - left.score)[0].value;
 }
 
 export function extractMrzLines(text: string) {
@@ -235,9 +306,13 @@ export function extractMrzLines(text: string) {
     if (!left || normalizedLine1Score(left) < 10) continue;
 
     for (let rightIndex = leftIndex + 1; rightIndex < Math.min(rawLines.length, leftIndex + 4); rightIndex += 1) {
-      const right = bestWindow(rawLines[rightIndex], 44, normalizedLine2Score);
+      const right = bestWindow(rawLines[rightIndex], 44, normalizedLine2Score, false, true);
       if (!right || normalizedLine2Score(right) < 12) continue;
-      const score = normalizedLine1Score(left) + normalizedLine2Score(right);
+      const rightLinePenalty =
+        rawLines[rightIndex].toUpperCase().replace(/[^A-Z0-9<]/g, "").length === 44
+          ? 0
+          : MRZ_LENGTH_MISMATCH_PENALTY;
+      const score = normalizedLine1Score(left) + normalizedLine2Score(right) - rightLinePenalty;
       if (!best || score > best.score) {
         best = { left, right, score };
       }
@@ -297,13 +372,7 @@ export function parseMrz(text: string): ParsedMrz | null {
   const passportNumber = line2.slice(0, 9).replace(/<+$/g, "");
   const personalNumber = line2.slice(28, 42).replace(/<+$/g, "");
 
-  const checks: MrzChecks = {
-    passportNumber: checkMatches(line2.slice(0, 9), line2[9]),
-    birthDate: checkMatches(line2.slice(13, 19), line2[19]),
-    expiryDate: checkMatches(line2.slice(21, 27), line2[27]),
-    personalNumber: checkMatches(line2.slice(28, 42), line2[42]),
-    composite: checkMatches(`${line2.slice(0, 10)}${line2.slice(13, 20)}${line2.slice(21, 43)}`, line2[43]),
-  };
+  const checks = getMrzChecks(line2);
 
   const fields: PassportFields = {
     documentType: line1.slice(0, 2).replace(/</g, ""),

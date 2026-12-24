@@ -1,6 +1,6 @@
-import { preparePassportImages } from "@/lib/image-processing";
+import { preparePassportImages, rotateImageBlob } from "@/lib/image-processing";
 import { parseMrz } from "@/lib/mrz";
-import type { PassportFields, ParsedMrz } from "@/lib/passport-types";
+import type { ParsedMrz, PassportFields } from "@/lib/passport-types";
 import { emptyPassportFields } from "@/lib/passport-types";
 
 type ProgressUpdate = {
@@ -22,44 +22,170 @@ type OcrOutcome = {
 
 type TesseractModule = typeof import("tesseract.js");
 type TesseractWorker = Awaited<ReturnType<TesseractModule["createWorker"]>>;
+type RecognitionAttempt = {
+  name: string;
+  text: string;
+  confidence: number;
+  parsed: ParsedMrz | null;
+  requiresAlignment: boolean;
+};
 
-let workerPromise: Promise<TesseractWorker> | null = null;
+let fullWorkerPromise: Promise<TesseractWorker> | null = null;
+let mrWorkerPromise: Promise<TesseractWorker> | null = null;
+let englishWorkerPromise: Promise<TesseractWorker> | null = null;
 let progressListener: ((update: ProgressUpdate) => void) | null = null;
 
 const STATUS_LABELS: Record<string, string> = {
   "loading tesseract core": "加载本地识别引擎",
   "initializing tesseract": "启动识别引擎",
-  "loading language traineddata": "加载中英文模型",
-  "initializing api": "准备中文识别",
-  "recognizing text": "正在识别护照",
+  "loading language traineddata": "加载护照识别模型",
+  "initializing api": "准备识别模型",
+  "recognizing text": "正在识别",
 };
 
-function reportProgress(status: string, progress: number) {
+function reportProgress(prefix: string, status: string, progress: number) {
   const label = STATUS_LABELS[status] || "正在处理";
   const isLoading = status.includes("loading") || status.includes("initializing");
   progressListener?.({
     stage: isLoading ? "loading" : "reading",
     progress: Math.max(0, Math.min(1, progress)),
-    label,
+    label: `${prefix}${label}`,
   });
 }
 
-async function getWorker() {
-  if (!workerPromise) {
-    workerPromise = (async () => {
-      const tesseract = await import("tesseract.js");
-      return tesseract.createWorker("eng+chi_sim", tesseract.OEM.LSTM_ONLY, {
-        workerPath: "/tesseract/worker.min.js",
-        corePath: "/tesseract",
-        langPath: "/tessdata",
-        logger: (message) => reportProgress(message.status, message.progress),
-      });
-    })().catch((error) => {
-      workerPromise = null;
-      throw error;
+async function createModelWorker(
+  languages: string,
+  prefix: string,
+  reset: () => void,
+) {
+  try {
+    const tesseract = await import("tesseract.js");
+    return await tesseract.createWorker(languages, tesseract.OEM.LSTM_ONLY, {
+      workerPath: "/tesseract/worker.min.js",
+      corePath: "/tesseract",
+      langPath: "/tessdata",
+      logger: (message) => reportProgress(prefix, message.status, message.progress),
+    });
+  } catch (error) {
+    reset();
+    throw error;
+  }
+}
+
+async function getFullWorker() {
+  if (!fullWorkerPromise) {
+    fullWorkerPromise = createModelWorker("eng+chi_sim", "全文 · ", () => {
+      fullWorkerPromise = null;
     });
   }
-  return workerPromise;
+  return fullWorkerPromise;
+}
+
+async function getMrzWorker() {
+  if (!mrWorkerPromise) {
+    mrWorkerPromise = createModelWorker("mrz", "机读码 · ", () => {
+      mrWorkerPromise = null;
+    }).then(async (worker) => {
+      const tesseract = await import("tesseract.js");
+      await worker.setParameters({
+        tessedit_pageseg_mode: tesseract.PSM.SINGLE_BLOCK,
+        tessedit_char_whitelist: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<",
+        preserve_interword_spaces: "1",
+      });
+      return worker;
+    });
+  }
+  return mrWorkerPromise;
+}
+
+async function getEnglishWorker() {
+  if (!englishWorkerPromise) {
+    englishWorkerPromise = createModelWorker("eng", "英文校验 · ", () => {
+      englishWorkerPromise = null;
+    }).then(async (worker) => {
+      const tesseract = await import("tesseract.js");
+      await worker.setParameters({
+        tessedit_pageseg_mode: tesseract.PSM.SINGLE_BLOCK,
+        tessedit_char_whitelist: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<",
+        preserve_interword_spaces: "1",
+      });
+      return worker;
+    });
+  }
+  return englishWorkerPromise;
+}
+
+function parsedScore(parsed: ParsedMrz | null, confidence: number) {
+  if (!parsed) return Number.NEGATIVE_INFINITY;
+  let score = parsed.score * 100 + confidence;
+  if (parsed.fields.passportNumber) score += 20;
+  if (parsed.fields.surname) score += 12;
+  if (parsed.fields.givenNames) score += 8;
+  if (parsed.fields.birthDate) score += 8;
+  if (parsed.fields.expiryDate) score += 8;
+  return score;
+}
+
+function hasExactPassportLine2(text: string) {
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.toUpperCase().replace(/[^A-Z0-9<]/g, ""))
+    .some((line) =>
+      /^[A-Z0-9<]{9}[0-9][A-Z]{3}\d{6}[0-9][MFX<]\d{6}[0-9][A-Z0-9<]{14}[0-9]{2}$/.test(line) &&
+      line.length === 44,
+    );
+}
+
+function combinedParse(attempts: RecognitionAttempt[]) {
+  return parseMrz(attempts.map((attempt) => attempt.text).join("\n"));
+}
+
+function selectBestAttempt(attempts: RecognitionAttempt[]) {
+  let best = attempts.reduce<RecognitionAttempt | null>((current, attempt) => {
+    if (!current) return attempt;
+    return parsedScore(attempt.parsed, attempt.confidence) >
+      parsedScore(current.parsed, current.confidence)
+      ? attempt
+      : current;
+  }, null);
+
+  const combined = combinedParse(attempts);
+  if (combined && (!best || parsedScore(combined, 0) > parsedScore(best.parsed, best.confidence))) {
+    const bestConfidence = best?.confidence || 0;
+    best = {
+      name: "combined",
+      text: attempts.map((attempt) => attempt.text).join("\n"),
+      confidence: bestConfidence,
+      parsed: combined,
+      requiresAlignment: attempts.every((attempt) => attempt.requiresAlignment),
+    };
+  }
+  return best;
+}
+
+function attemptedRecognize(
+  attempts: RecognitionAttempt[],
+  name: string,
+  text: string,
+  confidence: number,
+) {
+  const attempt: RecognitionAttempt = {
+    name,
+    text: text.trim(),
+    confidence,
+    parsed: parseMrz(text),
+    requiresAlignment: !hasExactPassportLine2(text),
+  };
+  attempts.push(attempt);
+  return selectBestAttempt(attempts);
+}
+
+function hasReliableResult(attempt: RecognitionAttempt | null) {
+  return Boolean(
+    attempt?.parsed?.valid &&
+      attempt.parsed.score === 5 &&
+      !attempt.requiresAlignment,
+  );
 }
 
 export async function recognizePassport(
@@ -68,38 +194,114 @@ export async function recognizePassport(
   onProgress: (update: ProgressUpdate) => void,
 ): Promise<OcrOutcome> {
   progressListener = onProgress;
-  onProgress({ stage: "preparing", progress: 0.04, label: "优化护照画面" });
+  onProgress({ stage: "preparing", progress: 0.03, label: "校正护照画面" });
   const images = await preparePassportImages(image, rotation);
+  const attempts: RecognitionAttempt[] = [];
 
-  onProgress({ stage: "loading", progress: 0.1, label: "加载本地识别模型" });
-  const worker = await getWorker();
+  onProgress({ stage: "mrz", progress: 0.1, label: "加载专用机读码模型" });
+  const mrzWorker = await getMrzWorker();
+  const initialMrz = await mrzWorker.recognize(images.mrzGray);
+  let best = attemptedRecognize(
+    attempts,
+    "mrz-gray",
+    initialMrz.data.text,
+    initialMrz.data.confidence,
+  );
+
+  if (!hasReliableResult(best)) {
+    onProgress({ stage: "mrz", progress: 0.28, label: "增强对比后重读机读码" });
+    const recognition = await mrzWorker.recognize(images.mrzBinary);
+    best = attemptedRecognize(
+      attempts,
+      "mrz-binary",
+      recognition.data.text,
+      recognition.data.confidence,
+    );
+  }
+
+  if (!hasReliableResult(best)) {
+    onProgress({ stage: "mrz", progress: 0.42, label: "使用英文模型交叉校验" });
+    const englishWorker = await getEnglishWorker();
+    const recognition = await englishWorker.recognize(images.mrzBinary);
+    best = attemptedRecognize(
+      attempts,
+      "eng-binary",
+      recognition.data.text,
+      recognition.data.confidence,
+    );
+  }
+
+  if (!hasReliableResult(best)) {
+    const angles = [-1.6, 1.6];
+    for (let index = 0; index < angles.length; index += 1) {
+      onProgress({
+        stage: "mrz",
+        progress: 0.48 + index * 0.08,
+        label: `倾斜校正 ${angles[index] > 0 ? "+" : ""}${angles[index]}°`,
+      });
+      const rotatedGray = await rotateImageBlob(images.mrzGray, angles[index]);
+      const custom = await mrzWorker.recognize(rotatedGray);
+      best = attemptedRecognize(
+        attempts,
+        `mrz-${angles[index]}`,
+        custom.data.text,
+        custom.data.confidence,
+      );
+      if (hasReliableResult(best)) break;
+
+      const rotatedBinary = await rotateImageBlob(images.mrzBinary, angles[index]);
+      const englishWorker = await getEnglishWorker();
+      const english = await englishWorker.recognize(rotatedBinary);
+      best = attemptedRecognize(
+        attempts,
+        `eng-${angles[index]}`,
+        english.data.text,
+        english.data.confidence,
+      );
+      if (hasReliableResult(best)) break;
+    }
+  }
+
+  onProgress({ stage: "reading", progress: 0.68, label: "识别护照资料页全文" });
+  const fullWorker = await getFullWorker();
   const tesseract = await import("tesseract.js");
-
-  await worker.setParameters({
+  await fullWorker.setParameters({
     tessedit_pageseg_mode: tesseract.PSM.AUTO,
     preserve_interword_spaces: "1",
   });
-  const fullResult = await worker.recognize(images.fullPage);
+  let fullResult = await fullWorker.recognize(images.fullPage);
+  if (fullResult.data.confidence < 78) {
+    onProgress({ stage: "reading", progress: 0.82, label: "增强对比后复核全文" });
+    const enhancedResult = await fullWorker.recognize(images.fullPageGray);
+    if (enhancedResult.data.confidence > fullResult.data.confidence + 2) {
+      fullResult = enhancedResult;
+    }
+    attemptedRecognize(
+      attempts,
+      "full-page-enhanced",
+      enhancedResult.data.text,
+      enhancedResult.data.confidence,
+    );
+  }
+  attemptedRecognize(
+    attempts,
+    "full-page",
+    fullResult.data.text,
+    fullResult.data.confidence,
+  );
+  best = selectBestAttempt(attempts);
 
-  onProgress({ stage: "mrz", progress: 0.78, label: "读取护照机读码" });
-  await worker.setParameters({
-    tessedit_pageseg_mode: tesseract.PSM.SINGLE_BLOCK,
-    preserve_interword_spaces: "1",
-  });
-  const mrzResult = await worker.recognize(images.mrzStrip);
-
-  onProgress({ stage: "parsing", progress: 0.95, label: "整理全部文字" });
-  const rawText = fullResult.data.text.trim();
-  const mrzCandidateText = `${mrzResult.data.text}\n${rawText}`.trim();
-  const parsed = parseMrz(mrzCandidateText);
+  onProgress({ stage: "parsing", progress: 0.96, label: "合并校验并整理文字" });
+  const parsed = best?.parsed || null;
+  const reliableMrzConfidence = parsed ? Math.max(best?.confidence || 0, parsed.score * 19) : 0;
   const confidence = parsed
-    ? Math.round(fullResult.data.confidence * 0.55 + mrzResult.data.confidence * 0.45)
+    ? Math.round(fullResult.data.confidence * 0.35 + reliableMrzConfidence * 0.65)
     : Math.round(fullResult.data.confidence);
 
   return {
     fields: parsed?.fields || emptyPassportFields(),
-    rawText,
-    mrzText: parsed?.mrzText || mrzResult.data.text.trim(),
+    rawText: fullResult.data.text.trim(),
+    mrzText: parsed?.mrzText || best?.text.trim() || "",
     mrzValid: parsed?.valid || false,
     mrzScore: parsed?.score || 0,
     checks: parsed?.checks || {

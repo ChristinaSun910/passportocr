@@ -47,3 +47,17 @@ test("repairs optically ambiguous personal-number characters only when checksums
   assert.equal(result.valid, true);
   assert.equal(result.fields.personalNumber, "ZE184226B");
 });
+
+test("prefers an exact OCR line over a checksum-equivalent character deletion", () => {
+  const noisy = [
+    "P<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<",
+    "L898902C36UTO7408122F1204159ZE184226GB<<<<<10",
+    "P<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<",
+    "L898902C36UTO7408122F12041597E184226B<<<<<10",
+  ].join("\n");
+  const result = parseMrz(noisy);
+  assert.ok(result);
+  assert.equal(result.valid, true);
+  assert.equal(result.fields.passportNumber, "L898902C3");
+  assert.equal(result.fields.personalNumber, "ZE184226B");
+});

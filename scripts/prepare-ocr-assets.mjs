@@ -30,6 +30,7 @@ const languageFiles = [
     "node_modules/@tesseract.js-data/chi_sim/4.0.0_best_int/chi_sim.traineddata.gz",
     "chi_sim.traineddata.gz",
   ],
+  ["assets/models/mrz.traineddata.gz", "mrz.traineddata.gz"],
 ];
 
 for (const [source, destination] of languageFiles) {

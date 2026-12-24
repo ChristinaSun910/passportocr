@@ -1104,6 +1104,25 @@ summary:focus-visible {
   margin-top: 1px;
 }
 
+.mrz-review-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 16px;
+  padding: 9px 11px;
+  border: 1px solid #b9d8d4;
+  border-radius: 6px;
+  color: #235f5a;
+  background: #edf7f5;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.mrz-review-note svg {
+  flex: none;
+  margin-top: 1px;
+}
+
 .passport-form {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

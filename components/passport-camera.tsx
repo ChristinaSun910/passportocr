@@ -21,8 +21,9 @@ type PassportCameraProps = {
   onReset: () => void;
 };
 
-type TorchCapabilities = MediaTrackCapabilities & {
+type CameraCapabilities = MediaTrackCapabilities & {
   torch?: boolean;
+  focusMode?: string[];
 };
 
 function stabilitySample(video: HTMLVideoElement) {
@@ -120,8 +121,15 @@ export function PassportCamera({
       });
       streamRef.current = stream;
       const track = stream.getVideoTracks()[0];
-      const capabilities = track.getCapabilities?.() as TorchCapabilities | undefined;
+      const capabilities = track.getCapabilities?.() as CameraCapabilities | undefined;
       setTorchAvailable(Boolean(capabilities?.torch));
+      if (capabilities?.focusMode?.includes("continuous")) {
+        await track
+          .applyConstraints({
+            advanced: [{ focusMode: "continuous" } as MediaTrackConstraintSet],
+          })
+          .catch(() => undefined);
+      }
       setStatus("ready");
     } catch (error) {
       const isDenied =
@@ -244,7 +252,7 @@ export function PassportCamera({
           <>
             <div className="camera-finder" aria-hidden="true">
               <i /><i /><i /><i />
-              <span>资料页置入框内</span>
+              <span>整页横放 · 底部机读码完整入框</span>
             </div>
             <div className="camera-status">
               <span><i /> LIVE</span>

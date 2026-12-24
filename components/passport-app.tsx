@@ -619,7 +619,7 @@ export function PassportApp({
                   <span className={activeScan.mrzValid ? "status-ok" : "status-warn"}>
                     {activeScan.mrzValid ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}
                     {activeScan.mrzValid
-                      ? "机读码校验通过"
+                      ? `机读码 ${activeScan.mrzScore}/5 项通过`
                       : activeScan.mrzScore > 0
                         ? `机读码 ${activeScan.mrzScore}/5 项通过`
                         : "机读码需人工核对"}
@@ -632,6 +632,12 @@ export function PassportApp({
                   <div className="recognition-warning">
                     <AlertTriangle size={17} />
                     <span>未读到机读码，请旋转图片重试，或根据下方 OCR 全文手动补充字段。</span>
+                  </div>
+                )}
+                {activeScan.mrzValid && (
+                  <div className="mrz-review-note">
+                    <ShieldCheck size={16} />
+                    <span>校验位不包含姓名，保存前请对照证件核对姓和名。</span>
                   </div>
                 )}
 
