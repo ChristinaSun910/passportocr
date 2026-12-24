@@ -66,7 +66,8 @@ export function PassportCamera({
   onReset,
 }: PassportCameraProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const galleryInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const [status, setStatus] = useState<CameraStatus>("idle");
   const [errorMessage, setErrorMessage] = useState("");
@@ -275,6 +276,16 @@ export function PassportCamera({
             <button
               type="button"
               className="icon-button"
+              onClick={() => galleryInputRef.current?.click()}
+              title="从相册选择"
+              aria-label="从相册选择"
+              disabled={busy}
+            >
+              <ImagePlus size={19} />
+            </button>
+            <button
+              type="button"
+              className="icon-button"
               onClick={switchCamera}
               title="切换摄像头"
               aria-label="切换摄像头"
@@ -308,25 +319,32 @@ export function PassportCamera({
             <button
               type="button"
               className="secondary-button"
-              onClick={() => inputRef.current?.click()}
+              onClick={() => galleryInputRef.current?.click()}
               disabled={busy}
             >
               <ImagePlus size={17} />
-              选择照片
+              从相册选择
             </button>
             <button
               type="button"
               className="secondary-button"
-              onClick={() => inputRef.current?.click()}
+              onClick={() => cameraInputRef.current?.click()}
               disabled={busy}
             >
               <Camera size={17} />
-              手机拍摄
+              手机拍照
             </button>
           </>
         )}
         <input
-          ref={inputRef}
+          ref={galleryInputRef}
+          className="visually-hidden"
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          onChange={chooseFile}
+        />
+        <input
+          ref={cameraInputRef}
           className="visually-hidden"
           type="file"
           accept="image/jpeg,image/png,image/webp"
