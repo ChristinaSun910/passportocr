@@ -63,7 +63,13 @@ const COUNTRY_NAMES: Record<string, string> = {
   USA: "美国",
 };
 
+const VALID_COUNTRY_CODES = new Set(
+  `AFG ALA ALB DZA ASM AND AGO AIA ATA ATG ARG ARM ABW AUS AUT AZE BHS BHR BGD BRB BLR BEL BLZ BEN BMU BTN BOL BES BIH BWA BVT BRA IOT BRN BGR BFA BDI CPV KHM CMR CAN CYM CAF TCD CHL CHN CXR CCK COL COM COG COD COK CRI CIV HRV CUB CUW CYP CZE DNK DJI DMA DOM ECU EGY SLV GNQ ERI EST SWZ ETH FLK FRO FJI FIN FRA GUF PYF ATF GAB GMB GEO DEU SYR GHA GIB GRC GRL GRD GLP GUM GTM GGY GIN GNB GUY HTI HMD VAT HND HKG HUN ISL IND IDN IRN IRQ IRL IMN ISR ITA JAM JPN JEY JOR KAZ KEN KIR PRK KOR KWT KGZ LAO LVA LBN LSO LBR LBY LIE LTU LUX MAC MDG MWI MYS MDV MLI MLT MHL MTQ MRT MUS MYT MEX FSM MDA MCO MNG MNE MSR MAR MOZ MMR NAM NRU NPL NLD NCL NZL NIC NER NGA NIU NFK MKD MNP NOR OMN PAK PLW PSE PAN PNG PRY PER PHL PCN POL PRT PRI QAT REU ROU RUS RWA BLM SHN KNA LCA MAF SPM VCT WSM SMR STP SAU SEN SRB SYC SLE SGP SXM SVK SVN SLB SOM ZAF SGS SSD ESP LKA SDN SUR SJM SWE CHE SYR TWN TJK TZA THA TLS TGO TKL TON TTO TUN TUR TKM TCA TUV UGA UKR ARE GBR USA UMI URY UZB VUT VEN VNM VGB VIR WLF ESH YEM ZMB ZWE UTO`
+    .split(" "),
+);
+
 const MRZ_LENGTH_MISMATCH_PENALTY = 24;
+const MRZ_PADDING_LOSS_PENALTY = 18;
 
 function charValue(character: string) {
   if (character >= "0" && character <= "9") return Number(character);
@@ -261,7 +267,16 @@ function getMrzChecks(line2: string): MrzChecks {
 
 function normalizedLine2Score(line: string) {
   const normalized = normalizeLine2(line);
-  const validChecks = Object.values(getMrzChecks(normalized)).filter(Boolean).length;
+  const checks = getMrzChecks(normalized);
+  const checkScore =
+    [
+      checks.passportNumber,
+      checks.birthDate,
+      checks.expiryDate,
+      checks.personalNumber,
+    ].filter(Boolean).length *
+      30 +
+    (checks.composite ? 12 : 0);
   let opticalRepairCost = 0;
   for (let index = 0; index < Math.min(line.length, normalized.length); index += 1) {
     if (
@@ -271,7 +286,15 @@ function normalizedLine2Score(line: string) {
       opticalRepairCost += 1;
     }
   }
-  return line2Score(normalized) + validChecks * 30 - opticalRepairCost * 8;
+  const ambiguousPersonalCharacters = Array.from(normalized.slice(28, 42)).filter((character) =>
+    /[0125678]/.test(character),
+  ).length;
+  return (
+    line2Score(normalized) +
+    checkScore -
+    opticalRepairCost * 8 -
+    ambiguousPersonalCharacters * 12
+  );
 }
 
 function bestWindow(
@@ -283,14 +306,23 @@ function bestWindow(
 ) {
   const windows = candidates(line, length, allowPadding);
   if (!windows.length) return "";
-  const compactLength = line.toUpperCase().replace(/[^A-Z0-9<]/g, "").length;
+  const compact = line.toUpperCase().replace(/[^A-Z0-9<]/g, "");
+  const compactLength = compact.length;
+  const originalPadding = Array.from(compact).filter((character) => character === "<").length;
   const lengthPenalty =
     penalizeLength && compactLength !== length
       ? MRZ_LENGTH_MISMATCH_PENALTY * Math.abs(compactLength - length)
-      : 0;
+      : allowPadding && compactLength > length
+        ? MRZ_LENGTH_MISMATCH_PENALTY * (compactLength - length)
+        : 0;
   return windows
     .sort((left, right) => score(right) - score(left))
-    .map((value) => ({ value, score: score(value) - lengthPenalty }))
+    .map((value) => {
+      const candidatePadding = Array.from(value).filter((character) => character === "<").length;
+      const paddingLossPenalty =
+        Math.max(0, originalPadding - candidatePadding) * MRZ_PADDING_LOSS_PENALTY;
+      return { value, score: score(value) - lengthPenalty - paddingLossPenalty };
+    })
     .sort((left, right) => right.score - left.score)[0].value;
 }
 
@@ -304,15 +336,30 @@ export function extractMrzLines(text: string) {
   for (let leftIndex = 0; leftIndex < rawLines.length; leftIndex += 1) {
     const left = bestWindow(rawLines[leftIndex], 44, normalizedLine1Score, true);
     if (!left || normalizedLine1Score(left) < 10) continue;
+    const compactLeft = rawLines[leftIndex].toUpperCase().replace(/[^A-Z0-9<]/g, "");
+    const leftLinePenalty =
+      compactLeft.length > 44
+        ? MRZ_LENGTH_MISMATCH_PENALTY * (compactLeft.length - 44)
+        : 0;
 
     for (let rightIndex = leftIndex + 1; rightIndex < Math.min(rawLines.length, leftIndex + 4); rightIndex += 1) {
       const right = bestWindow(rawLines[rightIndex], 44, normalizedLine2Score, false, true);
       if (!right || normalizedLine2Score(right) < 12) continue;
+      const compactRight = rawLines[rightIndex].toUpperCase().replace(/[^A-Z0-9<]/g, "");
       const rightLinePenalty =
-        rawLines[rightIndex].toUpperCase().replace(/[^A-Z0-9<]/g, "").length === 44
+        compactRight.length === 44
           ? 0
           : MRZ_LENGTH_MISMATCH_PENALTY;
-      const score = normalizedLine1Score(left) + normalizedLine2Score(right) - rightLinePenalty;
+      const originalPadding = Array.from(compactRight).filter((character) => character === "<").length;
+      const candidatePadding = Array.from(right).filter((character) => character === "<").length;
+      const paddingPenalty =
+        Math.max(0, originalPadding - candidatePadding) * MRZ_PADDING_LOSS_PENALTY;
+      const score =
+        normalizedLine1Score(left) +
+        normalizedLine2Score(right) -
+        leftLinePenalty -
+        rightLinePenalty -
+        paddingPenalty;
       if (!best || score > best.score) {
         best = { left, right, score };
       }
@@ -358,6 +405,18 @@ export function countryLabel(code: string) {
   return COUNTRY_NAMES[code] ? `${COUNTRY_NAMES[code]} (${code})` : code;
 }
 
+export function isKnownCountryCode(code: string) {
+  return VALID_COUNTRY_CODES.has(code);
+}
+
+function coherentCountryCodes(issuingCountry: string, nationality: string) {
+  const validIssuer = isKnownCountryCode(issuingCountry);
+  const validNationality = isKnownCountryCode(nationality);
+  if (validNationality) return { issuingCountry, nationality };
+  if (validIssuer) return { issuingCountry, nationality: issuingCountry };
+  return { issuingCountry, nationality };
+}
+
 export function parseMrz(text: string): ParsedMrz | null {
   const lines = extractMrzLines(text);
   if (!lines) return null;
@@ -371,14 +430,16 @@ export function parseMrz(text: string): ParsedMrz | null {
   const givenNames = rawGivenNames.replace(/<+/g, " ").trim();
   const passportNumber = line2.slice(0, 9).replace(/<+$/g, "");
   const personalNumber = line2.slice(28, 42).replace(/<+$/g, "");
+  const rawIssuingCountry = line1.slice(2, 5);
+  const countries = coherentCountryCodes(rawIssuingCountry, line2.slice(10, 13));
 
   const checks = getMrzChecks(line2);
 
   const fields: PassportFields = {
-    documentType: line1.slice(0, 2).replace(/</g, ""),
-    issuingCountry: line1.slice(2, 5),
+    documentType: line1[0] === "P" ? "P" : line1.slice(0, 2).replace(/</g, ""),
+    issuingCountry: countries.issuingCountry,
     passportNumber,
-    nationality: line2.slice(10, 13),
+    nationality: countries.nationality,
     surname,
     givenNames,
     fullName: [givenNames, surname].filter(Boolean).join(" "),

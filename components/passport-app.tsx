@@ -664,7 +664,7 @@ export function PassportApp({
                 </details>
 
                 <label className="raw-output">
-                  <span>OCR 全文</span>
+                  <span>页面原始 OCR（请校对）</span>
                   <textarea
                     value={activeScan.rawText}
                     onChange={(event) => updateRawText(event.target.value)}

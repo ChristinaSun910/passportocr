@@ -3,6 +3,7 @@ type PreparedImages = {
   fullPageGray: Blob;
   mrzGray: Blob;
   mrzBinary: Blob;
+  mrzLines: Blob[];
   fullPageDataUrl: string;
   fullPageSize: { width: number; height: number };
 };
@@ -186,6 +187,177 @@ function normalizeGrayscale(canvas: HTMLCanvasElement) {
   context.putImageData(image, 0, 0);
 }
 
+function rotateCanvasFlat(source: HTMLCanvasElement, degrees: number) {
+  const radians = (degrees * Math.PI) / 180;
+  const padding = Math.ceil(Math.max(source.width, source.height) * 0.06);
+  const canvas = document.createElement("canvas");
+  canvas.width = source.width + padding * 2;
+  canvas.height = source.height + padding * 2;
+  const context = canvas.getContext("2d", { alpha: false });
+  if (!context) return source;
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = "high";
+  context.translate(canvas.width / 2, canvas.height / 2);
+  context.rotate(radians);
+  context.drawImage(source, -source.width / 2, -source.height / 2);
+  return canvas;
+}
+
+function estimateSkewAngle(source: HTMLCanvasElement) {
+  const scale = Math.min(1, 900 / source.width);
+  const small = document.createElement("canvas");
+  small.width = Math.max(1, Math.round(source.width * scale));
+  small.height = Math.max(1, Math.round(source.height * scale));
+  const smallContext = small.getContext("2d", { alpha: false });
+  if (!smallContext) return 0;
+  smallContext.drawImage(source, 0, 0, small.width, small.height);
+
+  let bestAngle = 0;
+  let bestScore = Number.NEGATIVE_INFINITY;
+  for (let angle = -5; angle <= 5.01; angle += 0.5) {
+    const rotated = angle === 0 ? small : rotateCanvasFlat(small, angle);
+    const context = rotated.getContext("2d", { alpha: false });
+    if (!context) continue;
+    const { data, width, height } = context.getImageData(0, 0, rotated.width, rotated.height);
+    let score = 0;
+    const top = Math.floor(height * 0.05);
+    const bottom = Math.ceil(height * 0.95);
+    for (let y = top; y < bottom; y += 1) {
+      let ink = 0;
+      for (let x = 0; x < width; x += 1) {
+        if (data[(y * width + x) * 4] < 120) ink += 1;
+      }
+      if (ink < width * 0.62) score += ink * ink;
+    }
+    if (score > bestScore || (score === bestScore && Math.abs(angle) < Math.abs(bestAngle))) {
+      bestScore = score;
+      bestAngle = angle;
+    }
+  }
+  return Math.abs(bestAngle) < 0.5 ? 0 : bestAngle;
+}
+
+async function extractMrzLineBlobs(source: HTMLCanvasElement) {
+  const scale = Math.min(1, 900 / source.width);
+  const small = document.createElement("canvas");
+  small.width = Math.max(1, Math.round(source.width * scale));
+  small.height = Math.max(1, Math.round(source.height * scale));
+  const smallContext = small.getContext("2d", { alpha: false });
+  if (!smallContext) return [];
+  smallContext.drawImage(source, 0, 0, small.width, small.height);
+  const { data, width, height } = smallContext.getImageData(0, 0, small.width, small.height);
+  const rows: number[] = [];
+
+  for (let y = 0; y < height; y += 1) {
+    let ink = 0;
+    for (let x = 0; x < width; x += 1) {
+      if (data[(y * width + x) * 4] < 105) ink += 1;
+    }
+    rows.push(ink);
+  }
+
+  const smoothed = rows.map((_, index) => {
+    const start = Math.max(0, index - 2);
+    const end = Math.min(rows.length, index + 3);
+    return rows.slice(start, end).reduce((sum, value) => sum + value, 0) / (end - start);
+  });
+  const active = smoothed.map((value) => value > width * 0.035 && value < width * 0.62);
+  type Band = { start: number; end: number; peak: number; left: number; right: number };
+  const bands: Band[] = [];
+  let bandStart = -1;
+
+  const finishBand = (end: number) => {
+    const bandHeight = end - bandStart + 1;
+    if (bandHeight < Math.max(5, height * 0.012) || bandHeight > height * 0.16) {
+      bandStart = -1;
+      return;
+    }
+    let left = width;
+    let right = 0;
+    for (let y = bandStart; y <= end; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        if (data[(y * width + x) * 4] < 105) {
+          left = Math.min(left, x);
+          right = Math.max(right, x);
+        }
+      }
+    }
+    const coverage = (right - left) / width;
+    if (coverage >= 0.58) {
+      bands.push({
+        start: bandStart,
+        end,
+        peak: Math.max(...smoothed.slice(bandStart, end + 1)),
+        left,
+        right,
+      });
+    }
+    bandStart = -1;
+  };
+
+  for (let index = 0; index < active.length; index += 1) {
+    if (active[index] && bandStart < 0) bandStart = index;
+    if (bandStart >= 0 && (!active[index] || index === active.length - 1)) {
+      finishBand(active[index] ? index : index - 1);
+    }
+  }
+
+  const selected = bands
+    .filter(
+      (band) =>
+        band.peak > width * 0.12 &&
+        band.peak < width * 0.58 &&
+        band.end < height * 0.94,
+    )
+    .slice(-2);
+  if (selected.length !== 2) return [];
+
+  const lineBlobs: Blob[] = [];
+  for (const band of selected) {
+    const verticalPadding = Math.max(
+      5,
+      Math.round((band.end - band.start + 1) * 0.34),
+    );
+    const horizontalPadding = Math.max(12, Math.round(width * 0.012));
+    const sourceScale = source.width / width;
+    const sourceHeightScale = source.height / height;
+    const left = Math.max(0, Math.floor((band.left - horizontalPadding) * sourceScale));
+    const right = Math.min(
+      source.width,
+      Math.ceil((band.right + horizontalPadding) * sourceScale),
+    );
+    const top = Math.max(
+      0,
+      Math.floor((band.start - verticalPadding) * sourceHeightScale),
+    );
+    const bottom = Math.min(
+      source.height,
+      Math.ceil((band.end + verticalPadding) * sourceHeightScale),
+    );
+    const crop = document.createElement("canvas");
+    crop.width = Math.max(1, right - left);
+    crop.height = Math.max(1, bottom - top);
+    const cropContext = crop.getContext("2d", { alpha: false });
+    if (!cropContext) return [];
+    cropContext.drawImage(source, left, top, crop.width, crop.height, 0, 0, crop.width, crop.height);
+
+    const output = document.createElement("canvas");
+    const outputWidth = 2400;
+    const outputHeight = Math.max(1, Math.round((crop.height / crop.width) * outputWidth));
+    output.width = outputWidth;
+    output.height = outputHeight;
+    const outputContext = output.getContext("2d", { alpha: false });
+    if (!outputContext) return [];
+    outputContext.imageSmoothingEnabled = true;
+    outputContext.imageSmoothingQuality = "high";
+    outputContext.drawImage(crop, 0, 0, output.width, output.height);
+    lineBlobs.push(await canvasToBlob(output, 0.96));
+  }
+  return lineBlobs;
+}
+
 async function blobToDataUrl(blob: Blob) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -210,10 +382,10 @@ export async function preparePassportImages(image: Blob, rotation = 0): Promise<
     const stripTop = Math.floor(fullCanvas.height * 0.65);
     const stripHeight = fullCanvas.height - stripTop;
     const scale = Math.min(2.8, 2400 / fullCanvas.width);
-    const grayCanvas = document.createElement("canvas");
-    grayCanvas.width = Math.max(1, Math.round(fullCanvas.width * scale));
-    grayCanvas.height = Math.max(1, Math.round(stripHeight * scale));
-    const stripContext = grayCanvas.getContext("2d", { alpha: false });
+    const rawGrayCanvas = document.createElement("canvas");
+    rawGrayCanvas.width = Math.max(1, Math.round(fullCanvas.width * scale));
+    rawGrayCanvas.height = Math.max(1, Math.round(stripHeight * scale));
+    const stripContext = rawGrayCanvas.getContext("2d", { alpha: false });
     if (!stripContext) throw new Error("当前浏览器不支持图片处理");
     stripContext.imageSmoothingEnabled = true;
     stripContext.imageSmoothingQuality = "high";
@@ -225,10 +397,13 @@ export async function preparePassportImages(image: Blob, rotation = 0): Promise<
       stripHeight,
       0,
       0,
-      grayCanvas.width,
-      grayCanvas.height,
+      rawGrayCanvas.width,
+      rawGrayCanvas.height,
     );
-    normalizeGrayscale(grayCanvas);
+    normalizeGrayscale(rawGrayCanvas);
+    const skewAngle = estimateSkewAngle(rawGrayCanvas);
+    const grayCanvas = skewAngle ? rotateCanvasFlat(rawGrayCanvas, skewAngle) : rawGrayCanvas;
+    if (skewAngle) normalizeGrayscale(grayCanvas);
     const mrzGray = await canvasToBlob(grayCanvas, 0.95);
 
     const binaryCanvas = document.createElement("canvas");
@@ -237,12 +412,14 @@ export async function preparePassportImages(image: Blob, rotation = 0): Promise<
     binaryCanvas.getContext("2d", { alpha: false })?.drawImage(grayCanvas, 0, 0);
     adaptiveThreshold(binaryCanvas);
     const mrzBinary = await canvasToBlob(binaryCanvas, 0.95);
+    const mrzLines = await extractMrzLineBlobs(grayCanvas);
 
     return {
       fullPage,
       fullPageGray,
       mrzGray,
       mrzBinary,
+      mrzLines,
       fullPageDataUrl: await blobToDataUrl(fullPage),
       fullPageSize: { width: fullCanvas.width, height: fullCanvas.height },
     };

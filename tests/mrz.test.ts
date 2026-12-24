@@ -7,6 +7,35 @@ const SPECIMEN = [
   "L898902C36UTO7408122F1204159ZE184226B<<<<<10",
 ].join("\n");
 
+function td3Line1(surname: string, givenNames: string) {
+  return `POCHN${surname}<<${givenNames}`.padEnd(44, "<");
+}
+
+function td3Line2({
+  nationality,
+  personalNumber,
+}: {
+  nationality: string;
+  personalNumber: string;
+}) {
+  const passportNumber = "AB1234567";
+  const birthDate = "880910";
+  const expiryDate = "350716";
+  const personal = personalNumber.padEnd(14, "<");
+  const partial =
+    passportNumber +
+    calculateMrzCheckDigit(passportNumber) +
+    nationality +
+    birthDate +
+    calculateMrzCheckDigit(birthDate) +
+    "F" +
+    expiryDate +
+    calculateMrzCheckDigit(expiryDate) +
+    personal +
+    calculateMrzCheckDigit(personal);
+  return partial + calculateMrzCheckDigit(partial);
+}
+
 test("calculates the ICAO check digit", () => {
   assert.equal(calculateMrzCheckDigit("L898902C3"), "6");
   assert.equal(calculateMrzCheckDigit("740812"), "2");
@@ -60,4 +89,29 @@ test("prefers an exact OCR line over a checksum-equivalent character deletion", 
   assert.equal(result.valid, true);
   assert.equal(result.fields.passportNumber, "L898902C3");
   assert.equal(result.fields.personalNumber, "ZE184226B");
+});
+
+test("corrects an invalid nationality code from the issuing country", () => {
+  const result = parseMrz(`${td3Line1("DOE", "ALEX")}\n${td3Line2({
+    nationality: "HNB",
+    personalNumber: "QWEROOAB<<<<A7",
+  })}`);
+  assert.ok(result);
+  assert.equal(result.fields.nationality, "CHN");
+});
+
+test("uses multi-model alignment to recover the protected personal-number field", () => {
+  const line1 = td3Line1("DOE", "ALEX");
+  const correct = td3Line2({
+    nationality: "HNB",
+    personalNumber: "QWEROOAB<<<<A7",
+  });
+  const personalNoise = `QWER0OOAB<<<<A7${correct.slice(42)}`;
+  const custom = `I${correct.slice(0, 28)}${personalNoise}`;
+  const english = `L${correct}2`;
+  const result = parseMrz(`${line1}\n${custom}\n${line1}\n${english}`);
+  assert.ok(result);
+  assert.equal(result.valid, true);
+  assert.equal(result.fields.nationality, "CHN");
+  assert.equal(result.fields.personalNumber, "QWEROOAB<<<<A7");
 });

@@ -200,13 +200,63 @@ export async function recognizePassport(
 
   onProgress({ stage: "mrz", progress: 0.1, label: "加载专用机读码模型" });
   const mrzWorker = await getMrzWorker();
-  const initialMrz = await mrzWorker.recognize(images.mrzGray);
-  let best = attemptedRecognize(
-    attempts,
-    "mrz-gray",
-    initialMrz.data.text,
-    initialMrz.data.confidence,
-  );
+  const tesseract = await import("tesseract.js");
+  let best: RecognitionAttempt | null = null;
+
+  if (images.mrzLines.length === 2) {
+    onProgress({ stage: "mrz", progress: 0.16, label: "逐行读取自动扶正的机读码" });
+    await mrzWorker.setParameters({
+      tessedit_pageseg_mode: tesseract.PSM.SINGLE_LINE,
+      tessedit_char_whitelist: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<",
+      preserve_interword_spaces: "1",
+    });
+    const first = await mrzWorker.recognize(images.mrzLines[0]);
+    const second = await mrzWorker.recognize(images.mrzLines[1]);
+    best = attemptedRecognize(
+      attempts,
+      "mrz-lines",
+      `${first.data.text}\n${second.data.text}`,
+      (first.data.confidence + second.data.confidence) / 2,
+    );
+
+    if (!hasReliableResult(best)) {
+      const englishWorker = await getEnglishWorker();
+      await englishWorker.setParameters({
+        tessedit_pageseg_mode: tesseract.PSM.SINGLE_LINE,
+        tessedit_char_whitelist: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<",
+        preserve_interword_spaces: "1",
+      });
+      const englishFirst = await englishWorker.recognize(images.mrzLines[0]);
+      const englishSecond = await englishWorker.recognize(images.mrzLines[1]);
+      best = attemptedRecognize(
+        attempts,
+        "eng-lines",
+        `${englishFirst.data.text}\n${englishSecond.data.text}`,
+        (englishFirst.data.confidence + englishSecond.data.confidence) / 2,
+      );
+      await englishWorker.setParameters({
+        tessedit_pageseg_mode: tesseract.PSM.SINGLE_BLOCK,
+        tessedit_char_whitelist: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<",
+        preserve_interword_spaces: "1",
+      });
+    }
+
+    await mrzWorker.setParameters({
+      tessedit_pageseg_mode: tesseract.PSM.SINGLE_BLOCK,
+      tessedit_char_whitelist: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<",
+      preserve_interword_spaces: "1",
+    });
+  }
+
+  if (!hasReliableResult(best)) {
+    const initialMrz = await mrzWorker.recognize(images.mrzGray);
+    best = attemptedRecognize(
+      attempts,
+      "mrz-gray",
+      initialMrz.data.text,
+      initialMrz.data.confidence,
+    );
+  }
 
   if (!hasReliableResult(best)) {
     onProgress({ stage: "mrz", progress: 0.28, label: "增强对比后重读机读码" });
@@ -264,7 +314,6 @@ export async function recognizePassport(
 
   onProgress({ stage: "reading", progress: 0.68, label: "识别护照资料页全文" });
   const fullWorker = await getFullWorker();
-  const tesseract = await import("tesseract.js");
   await fullWorker.setParameters({
     tessedit_pageseg_mode: tesseract.PSM.AUTO,
     preserve_interword_spaces: "1",
